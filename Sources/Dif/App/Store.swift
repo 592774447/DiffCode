@@ -1779,6 +1779,8 @@ final class AppStore {
         graphUnderDialog = false
         if popup == .gitGraph, !graphDocked { gitGraph.release() }
         dialog = nil
+        // "Compare with Branch…" lasts for one picking: the next time this picker opens it is the plain one.
+        quickOpen.compareBase = nil
         popup = backToGraph ? .gitGraph : nil
         if backToGraph {
             // The graph the question was asked over is back, with the keyboard.

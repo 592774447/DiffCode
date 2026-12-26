@@ -5,12 +5,13 @@ use std::collections::HashSet;
 
 use super::change_tree::{self, ChangeRow};
 use super::patch_actions::PatchSource;
+use super::search::CompareBase;
 use super::project::{CompareCounts, Comparison, ComparisonEnd, HistoryFilter, LogRange, ProjectId, ProjectTab};
 use super::{copy_path_items, App, MenuItem, PlatformRequest, Popup};
 use crate::core::annotations::AnnotationEntry;
 use crate::core::diff::{join_repo_path, DiffRequest, Side, Source};
 use crate::core::git::{ChangeKind, Commit, FileChange, EMPTY_TREE, INDEX_REV};
-use crate::core::history::{self, GitRef};
+use crate::core::history::{self, GitRef, RefKind};
 use crate::core::lang::l;
 use crate::core::lf;
 
@@ -321,6 +322,24 @@ impl App {
 
     /// The Changes tab lists what differs between two branches or tags, whichever is checked out: `first` on the left,
     /// `second` on the right. `fork_point`: what `second` changed since it forked from `first`.
+    /// "Compare with Branch…": the branch that asked is on the left, the ref picked on the right.
+    pub fn compare_with_base(&mut self, first: CompareBase, second: GitRef, id: ProjectId) {
+        let fork_point = first.fork_point(&second);
+        let left = GitRef {
+            target: first.name.clone(),
+            name: first.name,
+            short_name: first.short_name,
+            kind: if first.is_branch { RefKind::Local } else { RefKind::Tag },
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            upstream_gone: false,
+            is_head: false,
+            date: 0,
+        };
+        self.compare_refs(left, second, fork_point, id);
+    }
+
     pub fn compare_refs(&mut self, first: GitRef, second: GitRef, fork_point: bool, id: ProjectId) {
         let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
         let (a, b) = (first.name.clone(), second.name.clone());
@@ -567,6 +586,13 @@ impl App {
         {
             let (hash, short) = (hash.clone(), short.clone());
             items.push(MenuItem::new(l("Compare with Working Tree", "与工作区比较"), move |app| app.compare_in(hash, short, false, id)));
+        }
+        {
+            // A commit is compared as it stands: two commits have no fork point to speak of.
+            let (pick_hash, pick_short) = (hash.clone(), short.clone());
+            items.push(MenuItem::new(l("Compare with Branch…", "与分支比较…"), move |app| {
+                app.compare_branch_picker(pick_hash, pick_short, false)
+            }));
         }
         items.push(MenuItem::separator());
         {

@@ -96,8 +96,27 @@ fn local_text(path: &std::path::Path) -> String {
     }
 }
 
+/// The left side of "Compare with Branch…": the branch, tag or commit whose menu asked for the comparison. Cleared the
+/// moment it is used or the picker goes away, so the plain "compare with a branch" picker stays what it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompareBase {
+    pub name: String,
+    pub short_name: String,
+    /// A branch or a remote branch — two branches are compared from where they forked. A tag or a commit is compared as
+    /// it stands.
+    pub is_branch: bool,
+}
+
+impl CompareBase {
+    pub fn fork_point(&self, other: &GitRef) -> bool {
+        self.is_branch && other.kind != RefKind::Tag
+    }
+}
+
 pub struct QuickOpen {
     pub scope: QuickOpenMode,
+    /// Set by "Compare with Branch…"; `None` for every other use of this picker.
+    pub compare_base: Option<CompareBase>,
     pub field: TextField,
     pub items: Vec<QuickItem>,
     pub selected: usize,
@@ -131,6 +150,7 @@ pub struct QuickOpen {
 impl Default for QuickOpen {
     fn default() -> Self {
         QuickOpen {
+            compare_base: None,
             scope: QuickOpenMode::All,
             field: TextField::new(),
             items: Vec::new(),
@@ -205,6 +225,8 @@ pub fn merge_candidates(refs: Vec<GitRef>, favorites: &HashMap<String, bool>) ->
 impl App {
     pub fn show_quick_open(&mut self, scope: QuickOpenMode) {
         let q = &mut self.quick_open;
+        // The plain picker compares the working tree: whatever "Compare with Branch…" left behind is not it.
+        q.compare_base = None;
         q.scope = scope;
         // Like the IDE, reopening keeps the previous query selected so typing replaces it.
         if !matches!(scope, QuickOpenMode::All | QuickOpenMode::Files) {
@@ -644,6 +666,19 @@ impl App {
         self.quick_open.reveal = true;
     }
 
+    /// "Compare with Branch…", as the IDE has it: pick any branch, tag or commit, and the branch that asked is compared
+    /// with it — its side on the left.
+    pub fn compare_branch_picker(&mut self, name: String, short_name: String, is_branch: bool) {
+        if self.selected.is_none() {
+            return;
+        }
+        self.show_quick_open(QuickOpenMode::Branches);
+        self.quick_open.compare_base = Some(CompareBase { name, short_name, is_branch });
+        self.quick_open.field.set_text("");
+        self.present(Popup::QuickOpen);
+        self.update_quick_open();
+    }
+
     pub fn activate_quick_item(&mut self, index: Option<usize>) {
         let target = index.unwrap_or(self.quick_open.selected);
         let Some(item) = self.quick_open.items.get(target).cloned() else { return };
@@ -697,6 +732,16 @@ impl App {
             QuickItem::NewRemoteBranch(target) => {
                 self.dismiss_popup(true);
                 self.remote_branch_picked(target);
+            }
+            QuickItem::Ref { r, .. }
+                if self.quick_open.scope == QuickOpenMode::Branches && self.quick_open.compare_base.is_some() =>
+            {
+                // "Compare with Branch…": the branch that asked on the left, the one picked here on the right.
+                let base = self.quick_open.compare_base.take();
+                if let (Some(base), Some(id)) = (base, self.selected) {
+                    self.dismiss_popup(true);
+                    self.compare_with_base(base, r, id);
+                }
             }
             QuickItem::Ref { r, .. } => {
                 // A branch is compared from where it and HEAD forked: what this side changed, not what the other did
@@ -1544,5 +1589,30 @@ mod tests {
         settle(&mut app, |a| picked_row(a, 0) == TreeRow::directory_id("src/cart"));
         found_first(&mut app, "build/out/app.txt", "0:[build/out/app.txt]");
         assert_eq!(["src", "readme.md", "nothing"].map(|name| host::is_directory(&root.join(name))), [Some(true), Some(false), None]);
+    }
+}
+
+#[cfg(test)]
+mod compare_base_tests {
+    use super::*;
+    use crate::core::history::{GitRef, RefKind};
+
+    fn reference(name: &str, kind: RefKind) -> GitRef {
+        GitRef { name: name.into(), short_name: name.into(), kind, target: name.into(), upstream: None, ahead: 0, behind: 0, upstream_gone: false, is_head: false, date: 0 }
+    }
+
+    #[test]
+    fn two_branches_are_compared_from_their_fork_point() {
+        let base = CompareBase { name: "refs/heads/dev".into(), short_name: "dev".into(), is_branch: true };
+        assert!(base.fork_point(&reference("main", RefKind::Local)));
+        assert!(base.fork_point(&reference("origin/main", RefKind::Remote)));
+    }
+
+    #[test]
+    fn a_tag_or_a_commit_is_compared_as_it_stands() {
+        let branch = CompareBase { name: "refs/heads/dev".into(), short_name: "dev".into(), is_branch: true };
+        assert!(!branch.fork_point(&reference("v1.0", RefKind::Tag)));
+        let commit = CompareBase { name: "1a2b3c4".into(), short_name: "1a2b3c4".into(), is_branch: false };
+        assert!(!commit.fork_point(&reference("main", RefKind::Local)));
     }
 }

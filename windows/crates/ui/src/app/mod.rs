@@ -2922,6 +2922,8 @@ impl App {
         self.graph_under_dialog = false;
         self.dialog = None;
         self.keymap_recording = None;
+        // "Compare with Branch…" lasts for one picking: the next time this picker opens it is the plain one.
+        self.quick_open.compare_base = None;
         self.popup = None;
         if back_to_graph {
             // The graph the question was asked over is back, with the keyboard.
