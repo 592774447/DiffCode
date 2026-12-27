@@ -24,7 +24,7 @@ final class MarkdownTypesetter: NSATSTypesetter {
         }
         let string = shown ?? MarkdownShownText.string(of: text)
         shown = string
-        let made = MarkdownShownText(text, showing: string)
+        let made = MarkdownShownText(text, showing: string, paragraph: paragraphCharacterRange)
         // (The typesetter does not keep what it is given.)
         attributedString = made
         defer { attributedString = text }
@@ -141,13 +141,32 @@ private final class MarkdownShownText: NSAttributedString {
 
     private let source: NSAttributedString
     private let text: NSString
+    /// The paragraph that is being set, and its style with the direction said.
+    private let paragraph: NSRange
+    private let style: NSParagraphStyle?
 
     override init() { fatalError("init() is not used") }
 
-    init(_ source: NSAttributedString, showing text: NSString) {
+    init(_ source: NSAttributedString, showing text: NSString, paragraph: NSRange) {
         self.source = source
         self.text = text
+        self.paragraph = paragraph
+        style = Self.directed(source.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle, text, paragraph)
         super.init()
+    }
+
+    /// The first letter decides, as everywhere but in macOS 26. That counts words instead, in all of the page and again for every such
+    /// paragraph without a direction of its own: a long page took it half a minute.
+    private static func directed(_ style: NSParagraphStyle?, _ text: NSString, _ paragraph: NSRange) -> NSParagraphStyle? {
+        guard let style, style.baseWritingDirection == .natural, let made = style.mutableCopy() as? NSMutableParagraphStyle else { return nil }
+        let letters = NSAttributedString(string: text.substring(with: paragraph))
+        var levels = [UInt8](repeating: 0, count: paragraph.length), directions = levels
+        _ = CFAttributedStringGetBidiLevelsAndResolvedDirections(letters, CFRange(location: 0, length: paragraph.length),
+                                                                 Int8(NSWritingDirection.natural.rawValue), &levels, &directions)
+        made.baseWritingDirection = directions.first == 1 ? .rightToLeft : .leftToRight
+        // It stays on the left, as without a direction.
+        if made.alignment == .natural { made.alignment = .left }
+        return made
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -167,7 +186,12 @@ private final class MarkdownShownText: NSAttributedString {
     }
 
     private func looks(at location: Int, effectiveRange range: NSRangePointer?) -> [NSAttributedString.Key: Any] {
-        source.attributes(at: location, effectiveRange: range).filter { Self.kept.contains($0.key) }
+        var looks = source.attributes(at: location, effectiveRange: range).filter { Self.kept.contains($0.key) }
+        if let style, NSLocationInRange(location, paragraph) {
+            looks[.paragraphStyle] = style
+            if let range { range.pointee = NSIntersectionRange(range.pointee, paragraph) }
+        }
+        return looks
     }
 
     private static let kept: Set<NSAttributedString.Key> = [.font, .paragraphStyle, .baselineOffset, .obliqueness]
