@@ -119,6 +119,10 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
 
     // MARK: The table cell being edited (#42)
 
+    /// How far tables wider than the page are scrolled to the right, by their numbers; where a gesture goes; and the bars.
+    var tablesAcross: [Int: CGFloat] = [:]
+    var gesture = Gesture.page
+    var tableBars: [Int: MarkdownTableBar] = [:]
     /// The field the table cell being edited is typed in, over the cell; the cell (its table, row and column); and the
     /// part of the source the field holds: the cell's text, with any spaces typed at its ends that the cell leaves out.
     var cellEditor: MarkdownCellEditor?
@@ -208,6 +212,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         selectedTextAttributes = [.backgroundColor: theme.selection]
         typingAttributes = [.font: metrics.body, .foregroundColor: theme.text]
         cellEditor?.setLook(text: theme.text, selection: theme.selection)
+        redrawTableBars()
     }
 
     /// The room left of the text for the bars that mark changes, and at least this much on its right.
@@ -236,7 +241,19 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
 
     override func viewWillDraw() {
         if cellEditor != nil { positionCellEditor() }
+        placeTableBars()
         super.viewWillDraw()
+    }
+
+    // The text's own cursor stays off the bar of a table, here and in `mouseMoved`.
+    override func cursorUpdate(with event: NSEvent) {
+        if isOnTableBar(convert(event.locationInWindow, from: nil)) { NSCursor.arrow.set() } else { super.cursorUpdate(with: event) }
+    }
+
+    override class var isCompatibleWithResponsiveScrolling: Bool { true }
+
+    override func scrollWheel(with event: NSEvent) {
+        for event in eventsForPage(event) { super.scrollWheel(with: event) }
     }
 
     override var isEditable: Bool {
@@ -265,6 +282,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     ///   working tree's.
     func setSource(_ string: String, base: URL?, root: URL?, revision: MarkdownImages.Revision? = nil) {
         if cellEditor != nil { closeCellEditor(focusPage: window?.firstResponder === cellEditor) }
+        tablesAcross = [:]
         images.base = base
         images.root = root
         images.revision = revision
@@ -467,6 +485,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         let oldCount = document.lines.count
         let oldSignatures = signatures
         let oldWidthDependent = self.styler?.widthDependent ?? []
+        let scrolled = scrolledTables()
         document = MarkdownDocument.parse(units)
         let styler = MarkdownStyler(doc: document, text: string as NSString, theme: theme, metrics: metrics, images: images,
                                     width: textContainer?.size.width ?? 600)
@@ -496,6 +515,7 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
             if line >= oldCount - kept.after, line < oldCount { return line + count - oldCount }
             return nil
         })
+        restoreScrolledTables(scrolled, edited: edited, delta: delta)
         // The caret will most likely stand after what was typed.
         let caret = NSMaxRange(edited)
         var predicted = shouldReveal && tableIndex(at: caret) == nil ? MarkdownReveal(selection: caret..<caret) : MarkdownReveal()
@@ -1339,7 +1359,8 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
             let height = ceil(MarkdownStyler.placeholderFont.ascender - MarkdownStyler.placeholderFont.descender)
             (name as NSString).draw(in: NSRect(x: x, y: rect.midY - height / 2, width: rect.maxX - x - 6, height: height), withAttributes: withStyle)
         case .table(let table):
-            styler?.layout(ofTable: table, reveal: reveal)?.draw(at: rect.origin, theme: theme)
+            guard let layout = styler?.layout(ofTable: table, reveal: reveal) else { return }
+            layout.draw(at: NSPoint(x: rect.minX - across(table, layout), y: rect.minY), in: rect, theme: theme)
         case .formula, .diagram:
             box.figure?.draw(in: rect, theme: theme, mono: metrics.mono)
         }
@@ -1513,7 +1534,9 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     /// A hand over what a click follows or ticks: a link (with ⌘ while the text can be typed in), a task's box.
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if pointsAtSomethingToClick(point, flags: event.modifierFlags) {
+        if isOnTableBar(point) {
+            NSCursor.arrow.set()
+        } else if pointsAtSomethingToClick(point, flags: event.modifierFlags) {
             NSCursor.pointingHand.set()
         } else {
             super.mouseMoved(with: event)
@@ -1868,7 +1891,10 @@ final class MarkdownView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    @objc private func clipBoundsChanged() { onScrolled?() }
+    @objc private func clipBoundsChanged() {
+        textView.placeTableBars()
+        onScrolled?()
+    }
 
     @objc private func scrolledByHand() { onUserScroll?() }
 

@@ -394,7 +394,7 @@ final class MarkdownStyler {
                 widthDependent.insert(index)
                 let layout = tableLayout(table, width: max(120, width - place.indent), reveal: reveal)
                 extras.append {
-                    add(.markdownBox, MarkdownBox(.table(table), size: layout.size), content.lowerBound..<(content.lowerBound + 1))
+                    add(.markdownBox, MarkdownBox(.table(table), size: NSSize(width: layout.room, height: layout.size.height)), content.lowerBound..<(content.lowerBound + 1))
                     hide((content.lowerBound + 1)..<end)
                 }
             } else {
@@ -614,7 +614,7 @@ final class MarkdownStyler {
                     return MarkdownTableLayout.Cell(text: cellText(range, font: font), picture: cellPicture(range))
                 })
             }
-            layout = MarkdownTableLayout(cells: rows, alignments: info.alignments, images: images, open: open)
+            layout = MarkdownTableLayout(cells: rows, alignments: info.alignments, images: images, base: metrics.base, open: open)
             tables[table] = layout
         }
         layout.layout(width: width)

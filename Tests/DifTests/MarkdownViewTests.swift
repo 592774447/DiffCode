@@ -938,7 +938,7 @@ final class MarkdownViewTests: XCTestCase {
     private func cellPoint(_ harness: Harness, row: Int, column: Int, table: Int = 0) -> NSPoint? {
         let text = harness.text
         text.layoutManager?.ensureLayout(for: text.textContainer!)
-        guard let (rect, layout) = text.tableFrame(table) else { return nil }
+        guard let (rect, _, layout) = text.tableFrame(table) else { return nil }
         let cell = layout.textRect(.init(row: row, column: column))
         return NSPoint(x: rect.minX + cell.midX, y: rect.minY + cell.midY)
     }
@@ -986,8 +986,8 @@ final class MarkdownViewTests: XCTestCase {
         XCTAssertEqual(text.source, "| Name | Count |\n|---|---|\n| apples pie\\| | 3 |\n\nAfter.")
         XCTAssertEqual(editor.string, "apples pie\\|")
         // The field stands over the cell, inside the table.
-        let (table, _) = try XCTUnwrap(text.tableFrame(0))
-        XCTAssertTrue(table.contains(editor.frame), "\(editor.frame) in \(table)")
+        let table = try XCTUnwrap(text.tableFrame(0)).window, field = text.convert(editor.bounds, from: editor)
+        XCTAssertTrue(table.contains(field), "\(field) in \(table)")
         harness.snapshot("table-cell-editing")
         // Backspace at the start takes nothing: cells are not joined.
         editor.setSelectedRange(NSRange(location: 0, length: 0))
