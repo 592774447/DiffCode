@@ -239,35 +239,40 @@ extension AppStore {
 
     /// The Changes tab lists what differs between two branches or tags, whichever is checked out: `first` on the left,
     /// `second` on the right. `forkPoint`: what `second` changed since it forked from `first`.
-    func compareRefs(_ first: QuickOpenModel.CompareBase, _ second: GitRef, forkPoint: Bool, in project: Project) {
-        compareRefs(name: first.name, title: first.shortName, second, forkPoint: forkPoint, in: project)
-    }
-
-    /// "Compare with Branch…", as the IDE has it: pick any branch, tag or commit, and the branch that asked is
-    /// compared with it — its side on the left.
-    func compareWithBranchPicker(name: String, title: String, isBranch: Bool) {
-        guard currentProject != nil else { return }
-        quickOpen.compareBase = .init(name: name, shortName: title, isBranch: isBranch)
-        quickOpen.prepare(scope: .branches)
-        present(.quickOpen)
-    }
-
     func compareRefs(_ first: GitRef, _ second: GitRef, forkPoint: Bool, in project: Project) {
-        compareRefs(name: first.name, title: first.shortName, second, forkPoint: forkPoint, in: project)
+        compare(.init(first), .init(second), forkPoint: forkPoint, in: project)
     }
 
-    private func compareRefs(name first: String, title firstTitle: String, _ second: GitRef, forkPoint: Bool, in project: Project) {
+    /// Compares `compared`, or the working tree where there is none, with what was picked for it, on the left. A branch is
+    /// compared from where the two forked: what this side changed, not what the other did since.
+    func compare(_ compared: QuickOpenModel.Compared?, with picked: QuickOpenModel.Compared) {
+        guard let compared else { return compare(with: picked.name, title: picked.title, forkPoint: picked.isBranch) }
+        guard let project = currentProject else { return }
+        compare(picked, compared, forkPoint: compared.isBranch && picked.isBranch, olderFirst: true, in: project)
+    }
+
+    /// `olderFirst`: the other way round where `second`, all of it in `first`, has nothing of its own to show.
+    private func compare(_ first: QuickOpenModel.Compared, _ second: QuickOpenModel.Compared, forkPoint: Bool, olderFirst: Bool = false,
+                         in project: Project) {
         Task { @MainActor [weak self] in
+            async let fork = Git.mergeBase(first.name, second.name, in: project.url)
+            async let firstHash = Git.resolveCommit(first.name, in: project.url)
+            async let secondHash = Git.resolveCommit(second.name, in: project.url)
+            let (base, left, right) = await (fork, firstHash, secondHash)
             guard let self else { return }
-            let base = forkPoint ? await Git.mergeBase(first, second.name, in: project.url) : await Git.resolveCommit(first, in: project.url)
-            guard let base, let hash = await Git.resolveCommit(second.name, in: project.url) else {
-                self.showToast(forkPoint ? L("\(firstTitle) and \(second.shortName) have no commit in common",
-                                             "\(firstTitle) 和 \(second.shortName) 没有共同的提交")
-                                         : L("Could not compare with \(firstTitle)", "无法与 \(firstTitle) 比较"))
+            guard let left, let right else {
+                let missing = left == nil ? first.title : second.title
+                self.showToast(L("No commit named “\(missing)”", "找不到“\(missing)”这个提交"))
                 return
             }
-            self.startComparison(Comparison(target: first, title: firstTitle, forkPoint: forkPoint, base: base,
-                                            other: .init(target: second.name, title: second.shortName, hash: hash)), in: project)
+            let isTurned = olderFirst && base == right && left != right
+            let (from, to) = isTurned ? (second, first) : (first, second)
+            guard let start = forkPoint ? base : isTurned ? right : left else {
+                self.showToast(L("\(first.title) and \(second.title) have no commit in common", "\(first.title) 和 \(second.title) 没有共同的提交"))
+                return
+            }
+            self.startComparison(Comparison(target: from.name, title: from.title, forkPoint: forkPoint, base: start,
+                                            other: .init(target: to.name, title: to.title, hash: isTurned ? left : right)), in: project)
         }
     }
 
@@ -362,12 +367,13 @@ extension AppStore {
         }
     }
 
-    /// Picks a branch or tag (or types a commit) to compare the working tree with.
-    func showComparePicker() {
+    /// Picks a branch or tag (or types a commit) to compare the working tree with, or `compared`: the branch, tag or commit
+    /// "Compare with Branch…" was chosen on.
+    func showComparePicker(for compared: QuickOpenModel.Compared? = nil) {
         guard currentProject != nil else { return }
-        // The plain picker compares the working tree: whatever "Compare with Branch…" left behind is not it.
-        quickOpen.compareBase = nil
-        showQuickOpen(.branches)
+        guard let compared else { return showQuickOpen(.branches) }
+        quickOpen.prepare(scope: .branches, comparing: compared)
+        present(.quickOpen)
     }
 
     func compareSelectionChanged(_ project: Project) {
@@ -430,10 +436,7 @@ extension AppStore {
         menu.addItem(ClosureMenuItem(L("Compare with Working Tree", "与工作区比较")) { [weak self] in
             self?.compare(with: commit.hash, title: commit.shortHash, forkPoint: false, in: project)
         })
-        // A commit is compared as it stands: two commits have no fork point to speak of.
-        menu.addItem(ClosureMenuItem(L("Compare with Branch…", "与分支比较…")) { [weak self] in
-            self?.compareWithBranchPicker(name: commit.hash, title: commit.shortHash, isBranch: false)
-        })
+        menu.addItem(ClosureMenuItem(L("Compare with Branch…", "与分支比较…")) { [weak self] in self?.showComparePicker(for: .init(commit)) })
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(L("New Branch Here…", "在此新建分支…")) { [weak self] in
             self?.newBranch(from: commit.hash, startTitle: commit.shortHash, in: project)
