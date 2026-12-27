@@ -958,7 +958,13 @@ final class MarkdownViewTests: XCTestCase {
 
     /// Lets what the page does after a key (opening the cell the caret went into) happen.
     @MainActor
-    private func settle() { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
+    private func settle() {
+        // First whatever stands in the queue already, however long that takes: views of earlier tests are let go of there.
+        var isDone = false
+        DispatchQueue.main.async { isDone = true }
+        while !isDone { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    }
 
     @MainActor
     func testACellIsTypedInWhereTheTableIsDrawn() throws {

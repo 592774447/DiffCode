@@ -64,7 +64,7 @@ final class MarkdownTableLayoutTests: XCTestCase {
         let layout = table([[text("a"), text("b")], [text("longer than its header"), text("c")]], [.left, .right])
         layout.layout(width: 2000)
         let longest = ceil(text("longer than its header").text.size().width) + 1
-        XCTAssertEqual(layout.columns, [longest + 24, 24 + 24])
+        XCTAssertEqual(layout.columns, [longest + 24, CGFloat(48)])
         XCTAssertEqual(layout.rows.count, 2)
         XCTAssertEqual(layout.rows[0], layout.rows[1], "one line each")
     }
