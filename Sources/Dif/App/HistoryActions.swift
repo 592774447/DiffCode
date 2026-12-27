@@ -239,17 +239,34 @@ extension AppStore {
 
     /// The Changes tab lists what differs between two branches or tags, whichever is checked out: `first` on the left,
     /// `second` on the right. `forkPoint`: what `second` changed since it forked from `first`.
+    func compareRefs(_ first: QuickOpenModel.CompareBase, _ second: GitRef, forkPoint: Bool, in project: Project) {
+        compareRefs(name: first.name, title: first.shortName, second, forkPoint: forkPoint, in: project)
+    }
+
+    /// "Compare with Branch…", as the IDE has it: pick any branch, tag or commit, and the branch that asked is
+    /// compared with it — its side on the left.
+    func compareWithBranchPicker(name: String, title: String, isBranch: Bool) {
+        guard currentProject != nil else { return }
+        quickOpen.compareBase = .init(name: name, shortName: title, isBranch: isBranch)
+        quickOpen.prepare(scope: .branches)
+        present(.quickOpen)
+    }
+
     func compareRefs(_ first: GitRef, _ second: GitRef, forkPoint: Bool, in project: Project) {
+        compareRefs(name: first.name, title: first.shortName, second, forkPoint: forkPoint, in: project)
+    }
+
+    private func compareRefs(name first: String, title firstTitle: String, _ second: GitRef, forkPoint: Bool, in project: Project) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let base = forkPoint ? await Git.mergeBase(first.name, second.name, in: project.url) : await Git.resolveCommit(first.name, in: project.url)
+            let base = forkPoint ? await Git.mergeBase(first, second.name, in: project.url) : await Git.resolveCommit(first, in: project.url)
             guard let base, let hash = await Git.resolveCommit(second.name, in: project.url) else {
-                self.showToast(forkPoint ? L("\(first.shortName) and \(second.shortName) have no commit in common",
-                                             "\(first.shortName) 和 \(second.shortName) 没有共同的提交")
-                                         : L("Could not compare with \(first.shortName)", "无法与 \(first.shortName) 比较"))
+                self.showToast(forkPoint ? L("\(firstTitle) and \(second.shortName) have no commit in common",
+                                             "\(firstTitle) 和 \(second.shortName) 没有共同的提交")
+                                         : L("Could not compare with \(firstTitle)", "无法与 \(firstTitle) 比较"))
                 return
             }
-            self.startComparison(Comparison(target: first.name, title: first.shortName, forkPoint: forkPoint, base: base,
+            self.startComparison(Comparison(target: first, title: firstTitle, forkPoint: forkPoint, base: base,
                                             other: .init(target: second.name, title: second.shortName, hash: hash)), in: project)
         }
     }
@@ -348,6 +365,8 @@ extension AppStore {
     /// Picks a branch or tag (or types a commit) to compare the working tree with.
     func showComparePicker() {
         guard currentProject != nil else { return }
+        // The plain picker compares the working tree: whatever "Compare with Branch…" left behind is not it.
+        quickOpen.compareBase = nil
         showQuickOpen(.branches)
     }
 
@@ -410,6 +429,10 @@ extension AppStore {
         }
         menu.addItem(ClosureMenuItem(L("Compare with Working Tree", "与工作区比较")) { [weak self] in
             self?.compare(with: commit.hash, title: commit.shortHash, forkPoint: false, in: project)
+        })
+        // A commit is compared as it stands: two commits have no fork point to speak of.
+        menu.addItem(ClosureMenuItem(L("Compare with Branch…", "与分支比较…")) { [weak self] in
+            self?.compareWithBranchPicker(name: commit.hash, title: commit.shortHash, isBranch: false)
         })
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(L("New Branch Here…", "在此新建分支…")) { [weak self] in

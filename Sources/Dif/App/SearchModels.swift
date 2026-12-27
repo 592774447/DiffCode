@@ -43,7 +43,21 @@ final class QuickOpenModel {
         }
     }
 
+    /// The left side of "Compare with Branch…": the branch, tag or commit whose menu asked for the comparison. Cleared
+    /// the moment it is used or the picker goes away, so the plain "compare with a branch" picker stays what it was.
+    struct CompareBase: Equatable {
+        var name: String
+        var shortName: String
+        /// A branch or a remote branch — two branches are compared from where they forked. A tag or a commit is compared
+        /// as it stands.
+        var isBranch: Bool
+
+        func forkPoint(with other: GitRef) -> Bool { isBranch && other.kind != .tag }
+    }
+
     var scope: Scope = .all
+    /// Set by "Compare with Branch…"; nil for every other use of this picker.
+    var compareBase: CompareBase?
     var query = ""
     var items: [Item] = []
     var selected = 0
@@ -380,6 +394,12 @@ final class QuickOpenModel {
         case .newRemoteBranch(let target):
             store.dismissPopup()
             if let project = branchProject { store.remoteBranchPicked(target, for: remoteUse, in: project) }
+        case .ref(let ref, _) where scope == .branches && compareBase != nil:
+            // "Compare with Branch…": the branch that asked on the left, the one picked here on the right.
+            guard let base = compareBase, let project = branchProject else { return }
+            compareBase = nil
+            store.dismissPopup()
+            store.compareRefs(base, ref, forkPoint: base.forkPoint(with: ref), in: project)
         case .ref(let ref, _):
             // A branch is compared from where it and HEAD forked: what this side changed, not what the other did since.
             store.compare(with: ref.name, title: ref.shortName, forkPoint: ref.kind != .tag)
