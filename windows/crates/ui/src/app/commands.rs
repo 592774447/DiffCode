@@ -261,6 +261,8 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         Command::new("project.icon", l("Change Project Icon…", "更换项目图标…"), Icon::Image, File, |a| a.change_current_project_icon()),
         // Out of the folder the project on screen is narrowed to.
         Command::new("project.whole", l("Show Whole Repository", "显示整个仓库"), Icon::Folder, File, |a| a.show_whole_current_repository()),
+        // What a file's own window has of its repository: a look at it there.
+        Command::new(super::file_window::SHOW_IN_PROJECT, l("Show in Project", "在项目中查看"), Icon::PanelLeft, File, |a| a.show_in_project()),
         // Edits are written on their own a moment after typing stops; this writes them now.
         Command::new("file.save", l("Save", "保存"), Icon::ArrowDownload, File, |a| a.viewer.save_now()).key(Char('s'), CTRL),
         Command::new("file.exportHTML", l("Export as HTML…", "导出为 HTML…"), Icon::Globe, File, |a| a.present_markdown_export(false)).sep(),
@@ -594,13 +596,20 @@ fn place(typed: &str, name: &str) -> Option<usize> {
     .min()
 }
 
-/// Whether a command is for this window: one comparing two texts (#135) has no project for most to act on.
+/// Whether a command is for this window: one comparing two texts (#135), or showing one file, has no project for most
+/// to act on.
 pub fn belongs(app: &App, id: &str) -> bool {
-    let compares = super::text_comparison::COMMANDS.contains(&id);
-    match app.folders {
-        Some(_) => compares || super::folder_comparison::COMMANDS.contains(&id),
-        None => compares || !app.compares_texts(),
+    if app.file_window.is_some() {
+        return super::file_window::COMMANDS.contains(&id) && (id != super::file_window::SHOW_IN_PROJECT || app.can_show_in_project());
     }
+    if id == super::file_window::SHOW_IN_PROJECT {
+        return false;
+    }
+    let compares = super::text_comparison::COMMANDS.contains(&id);
+    if app.has_own_header() {
+        return compares || super::folder_comparison::COMMANDS.contains(&id);
+    }
+    compares || !app.compares_texts()
 }
 
 /// Whether a command can run now; while it can't, its keys go on to the view with the keyboard.
@@ -774,8 +783,18 @@ impl App {
 
     pub fn step_file_or_toast(&mut self, delta: i32) {
         if !self.step_file(delta) {
-            self.show_toast(if delta > 0 { l("No more changed files", "没有更多变更文件了") } else { l("Already at the first file", "已经是第一个文件") });
+            self.say_there_is_no_more(delta);
         }
+    }
+
+    /// At either end of the list.
+    pub(super) fn say_there_is_no_more(&mut self, delta: i32) {
+        self.show_toast(match (self.codex_turns.is_some(), delta > 0) {
+            (true, true) => l("No more turns", "没有更多记录了"),
+            (true, false) => l("Already at the first turn", "已经是第一条记录"),
+            (false, true) => l("No more changed files", "没有更多变更文件了"),
+            (false, false) => l("Already at the first file", "已经是第一个文件"),
+        });
     }
 
     pub fn show_find(&mut self) {

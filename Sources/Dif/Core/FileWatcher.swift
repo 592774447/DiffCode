@@ -1,7 +1,7 @@
 import Foundation
 import CoreServices
 
-/// Recursive FSEvents watcher for one repository.
+/// Recursive FSEvents watcher for one repository, or for one file.
 ///
 /// FSEvents is kernel-coalesced, so an idle repo costs nothing. Events from inside `.git`
 /// are filtered down to the few files that actually signal a state change (HEAD, index, refs),
@@ -15,42 +15,72 @@ final class FileWatcher {
         var gitState = false
     }
 
-    private var stream: FSEventStreamRef?
-    /// Called on the watcher's own queue, never the main thread, and never with nothing changed.
-    private let callback: @Sendable (Changes) -> Void
-    private let queue = DispatchQueue(label: "dif.filewatcher", qos: .utility)
-    private let root: String
+    private let stream: Stream
 
-    init(root: URL, callback: @escaping @Sendable (Changes) -> Void) {
-        self.root = root.path
-        self.callback = callback
-        start()
+    /// - Parameters:
+    ///   - isFile: `root` is a file, by its real path: whatever is told is of it, when it is written, replaced, deleted or back again.
+    ///   - callback: called on the watcher's own queue, never the main thread, and never with nothing changed.
+    init(root: URL, isFile: Bool = false, callback: @escaping @Sendable (Changes) -> Void) {
+        stream = Stream(root: root.path, isFile: isFile, callback: callback)
+        stream.start()
     }
 
-    deinit { stop() }
+    deinit { stream.stop() }
 
-    private func start() {
-        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
-                                           retain: nil, release: nil, copyDescription: nil)
-        let flags = UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes)
-        guard let stream = FSEventStreamCreate(kCFAllocatorDefault, { _, info, count, paths, flags, _ in
-            guard let info else { return }
-            let watcher = Unmanaged<FileWatcher>.fromOpaque(info).takeUnretainedValue()
-            let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
-            let changes = FileWatcher.changes(Array(list.prefix(count)), flags: Array(UnsafeBufferPointer(start: flags, count: count)))
-            if changes != Changes() { watcher.callback(changes) }
-        }, &context, [root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.25, flags) else { return }
-        self.stream = stream
-        FSEventStreamSetDispatchQueue(stream, queue)
-        FSEventStreamStart(stream)
-    }
+    func stop() { stream.stop() }
 
-    func stop() {
-        guard let stream else { return }
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
-        self.stream = nil
+    /// What macOS tells of. Starting and stopping ask its file events service and wait for the answer, which is slow to come when
+    /// that service is busy (#207): both happen on the queue the events come on, and the window never waits.
+    private final class Stream: @unchecked Sendable {
+        private let root: String
+        private let isFile: Bool
+        private let callback: @Sendable (Changes) -> Void
+        private let queue = DispatchQueue(label: "dif.filewatcher", qos: .utility)
+        /// Used on the queue only.
+        private var events: FSEventStreamRef?
+
+        init(root: String, isFile: Bool, callback: @escaping @Sendable (Changes) -> Void) {
+            self.root = root
+            self.isFile = isFile
+            self.callback = callback
+        }
+
+        func start() {
+            let asked = DispatchTime.now()
+            queue.async(qos: .userInitiated) {
+                self.begin()
+                // What changed before this was not told of. A file has been read by now, and git takes longer than this to start.
+                if self.isFile || DispatchTime.now() > asked + 0.01 { self.callback(Changes(files: true, gitState: !self.isFile)) }
+            }
+        }
+
+        /// Nothing is told of any more once the queue has come to this. Until then it holds on to the stream.
+        func stop() {
+            queue.async(qos: .userInitiated) {
+                guard let events = self.events else { return }
+                FSEventStreamStop(events)
+                FSEventStreamInvalidate(events)
+                FSEventStreamRelease(events)
+                self.events = nil
+            }
+        }
+
+        private func begin() {
+            var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                               retain: nil, release: nil, copyDescription: nil)
+            let flags = UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes)
+            guard let events = FSEventStreamCreate(kCFAllocatorDefault, { _, info, count, paths, flags, _ in
+                guard let info else { return }
+                let stream = Unmanaged<Stream>.fromOpaque(info).takeUnretainedValue()
+                let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
+                let changes = stream.isFile ? Changes(files: true)
+                    : FileWatcher.changes(Array(list.prefix(count)), flags: Array(UnsafeBufferPointer(start: flags, count: count)))
+                if changes != Changes() { stream.callback(changes) }
+            }, &context, [root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.25, flags) else { return }
+            self.events = events
+            FSEventStreamSetDispatchQueue(events, queue)
+            FSEventStreamStart(events)
+        }
     }
 
     /// Reads what macOS tells of, each path with its flags.

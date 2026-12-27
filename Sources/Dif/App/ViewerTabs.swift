@@ -10,7 +10,7 @@ struct ViewerTab: Identifiable, Equatable {
     /// Kept open: a pick in a list goes to the preview tab rather than this one.
     var pinned: Bool
     /// Where it was scrolled to when it was left.
-    var origin: CGPoint?
+    var place: ViewerPlace?
 
     init(id: UUID = UUID(), request: DiffRequest, pinned: Bool) {
         self.id = id
@@ -34,7 +34,7 @@ struct ViewerTab: Identifiable, Equatable {
             case .file: self = .live(request.path)
             case .worktree: self = request.isAgainstHead || request.kind == .conflicted ? .live(request.path) : .fixed(request)
             case .staged: self = .staged(request.path)
-            case .commit, .revision, .folders: self = .fixed(request)
+            case .commit, .revision, .folders, .turn: self = .fixed(request)
             }
         }
 
@@ -101,7 +101,7 @@ extension Project {
             if viewerTabs[index].request != request {
                 viewerTabs[index].content = ViewerTab.Content(request)
                 viewerTabs[index].request = request
-                viewerTabs[index].origin = nil
+                viewerTabs[index].place = nil
             }
             if activeTabID != viewerTabs[index].id { activeTabID = viewerTabs[index].id }
         } else {
@@ -202,7 +202,7 @@ extension AppStore {
         case .fixed(var request):
             switch request.source {
             case .worktree, .staged, .commit: request.ignoreWhitespace = settings.ignoreWhitespace
-            case .file, .revision, .folders: break
+            case .file, .revision, .folders, .turn: break
             }
             return request
         }
@@ -229,17 +229,17 @@ extension AppStore {
         } else {
             // Back where it was left; the same file again (its changes went, or came) where it is now.
             let sameFile = viewer.request?.root == request.root && viewer.request?.path == request.path
-            viewer.open(request, line: line, preserveScroll: sameFile && tab.origin == nil && line == nil,
-                        origin: line == nil ? tab.origin : nil)
+            viewer.open(request, line: line, preserveScroll: sameFile && tab.place == nil && line == nil,
+                        place: line == nil ? tab.place : nil)
         }
         if project.viewerTabs.indices.contains(index), project.viewerTabs[index].id == tab.id {
             project.viewerTabs[index].request = request
-            project.viewerTabs[index].origin = nil
+            project.viewerTabs[index].place = nil
         }
         // The lists' highlight follows the file on screen, quietly: not the Log's, which would load another commit.
         switch request.source {
         case .worktree, .staged, .file: markInChanges(request.path, in: project)
-        case .commit, .revision, .folders: break
+        case .commit, .revision, .folders, .turn: break
         }
         follow(request.path, in: project)
     }
@@ -256,7 +256,7 @@ extension AppStore {
 
     /// What the lists picked went on screen: into the preview tab.
     func notePreview(in project: Project) {
-        guard project.followsList, !viewer.isStandalone, let request = viewer.request, request.root == project.url else { return }
+        guard project.followsList, let request = viewer.request, request.root == project.url else { return }
         project.notePreview(request)
     }
 
@@ -292,7 +292,7 @@ extension AppStore {
 
     /// The preview tab on screen is kept open: a double-click on a file's row, or typing in it.
     func pinPreview() {
-        guard let project = currentProject, !viewer.isStandalone, let tab = project.activeTab, !tab.pinned,
+        guard let project = currentProject, let tab = project.activeTab, !tab.pinned,
               viewer.request?.root == project.url else { return }
         project.pinTab(tab.id)
     }
@@ -365,23 +365,23 @@ extension AppStore {
     /// ⌃⇥ means something now: a terminal has the keyboard, or there are tabs to step through.
     var canStepTabs: Bool {
         if terminals.focused != nil { return true }
-        guard let project = currentProject, !viewer.isStandalone else { return false }
+        guard let project = currentProject else { return false }
         return project.viewerTabs.count > 1
     }
 
     /// Next Tab (1) or Previous Tab (-1): round the row, from the last to the first.
     func stepTab(_ delta: Int) {
-        guard let project = currentProject, !viewer.isStandalone, project.viewerTabs.count > 1 else { return }
+        guard let project = currentProject, project.viewerTabs.count > 1 else { return }
         let count = project.viewerTabs.count
         let index = project.activeTabIndex.map { ($0 + delta + count) % count } ?? (delta > 0 ? 0 : count - 1)
         activateTab(project.viewerTabs[index].id, in: project)
     }
 
     /// Where the viewer was scrolled in what it is leaving: kept in that file's tab, for when it comes back.
-    func noteTabOrigin(_ request: DiffRequest, _ origin: CGPoint) {
+    func noteTabPlace(_ request: DiffRequest, _ place: ViewerPlace) {
         guard let project = projects.first(where: { $0.url == request.root }),
               let index = project.viewerTabs.firstIndex(where: { $0.request == request }) else { return }
-        project.viewerTabs[index].origin = origin
+        project.viewerTabs[index].place = place
     }
 
     /// The tab's file, picked in the tree with its folders opened.

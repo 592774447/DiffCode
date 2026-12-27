@@ -70,6 +70,7 @@ AI 写的代码越来越多，同事也在不停地推提交，每天花在看 d
 - 合并冲突有横幅（继续 / 跳过 / 中止）。冲突文件分三栏打开：左边 HEAD，右边合并进来的版本，中间是可以直接编辑的合并结果；每处冲突用两侧的箭头采用一侧或两侧，`F7` 跳到下一处还没处理的，每一步都能撤销。也可以切成两栏，每处冲突上有「保留 HEAD」「采用传入」「两者都要」。
 - 子模块换了提交时，diff 里写着换之前和换之后的提交号，也能一步回滚到当前仓库记录的那次提交，不会丢掉里面没提交的改动。
 - Stash 列表、逐行追溯（Blame，悬停看提交详情）、文件和选中几行的历史，以及「与分支比较」：一次看完 agent 自分叉以来的全部改动，已提交的和没提交的都在；两边各自独有的提交点一下就能列出来。任意两个分支或提交也能直接比较，不用检出。
+- 在用过 Codex 的项目里，右键文件选「Codex 修改记录」：列出 Codex 每一轮对话对这个文件改了什么，连同那一轮的提问，内容来自 Codex 存在本机的记录。其他项目的菜单不变。
 
 **其他**
 - 深色 / 浅色 / 跟随系统，在**设置 ▸ 主题**中可为浅色和深色分别选择配色，有 DiffCode 默认、Solarized、Dracula，也可以用[自己的主题](themes/README.zh-CN.md)：导出一份，改好颜色再导入；界面语言 跟随系统 / English / 简体中文；代码和终端的字体可以自选（比如提示符画图标用的 Nerd Font），代码、界面、终端字号分别可调。
@@ -118,7 +119,7 @@ diffcode ~/work/app     # 同一个仓库再次打开，会切回它已有的窗
 diffcode a.conf b.conf  # 比较两个文件，或两个文件夹；文件也可以是 server:/etc/app.conf
 ```
 
-在访达里右键文本或代码文件，「打开方式」里有 DiffCode，在主窗口里打开。选中两个文件一起打开，就比较这两个文件。
+在访达里右键文本或代码文件，「打开方式」里有 DiffCode。文件在单独的窗口里打开，拖进 DiffCode 的文件、`diffcode 文件名` 也一样：Markdown 显示排好版的样子，可以直接编辑；别的程序改了这个文件，窗口里马上更新。文件在某个仓库里时，点「在项目中查看」，就到主窗口看它的改动和历史。选中两个文件一起打开，就比较这两个文件。
 
 ### Windows
 
@@ -128,7 +129,7 @@ diffcode a.conf b.conf  # 比较两个文件，或两个文件夹；文件也可
 
 Windows 版是用 Rust 写的原生 Win32 应用，代码在 [`windows/`](windows/PORTING.md)。功能和 Mac 版一致；快捷键沿用 IDE 的 Windows 键位（Mac 上的 `⌘` 换成 `Ctrl`），按 `Ctrl+/` 查看全部。内置终端运行 PowerShell 或 cmd。
 
-用安装包安装后，在资源管理器的地址栏里输入 `DiffCode`，会把正在看的文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。右键文本或代码文件，「打开方式」里有 DiffCode，在主窗口里打开。安装时还可以选择在文件夹的右键菜单里加上「在 DiffCode 中打开」（Windows 11 在「显示更多选项」里），以及把 DiffCode 加入 `PATH`，之后在终端里可以用 `DiffCode [文件夹]`，或者用 `DiffCode a.conf b.conf` 比较两个文件或两个文件夹；在终端里不带文件夹运行时，打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。
+用安装包安装后，在资源管理器的地址栏里输入 `DiffCode`，会把正在看的文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。右键文本或代码文件，「打开方式」里有 DiffCode，也在单独的窗口里打开，拖进 DiffCode 的文件也一样。安装时还可以选择在文件夹的右键菜单里加上「在 DiffCode 中打开」（Windows 11 在「显示更多选项」里），以及把 DiffCode 加入 `PATH`，之后在终端里可以用 `DiffCode [文件夹]`，或者用 `DiffCode a.conf b.conf` 比较两个文件或两个文件夹；在终端里不带文件夹运行时，打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。
 
 ### Linux
 
@@ -141,9 +142,9 @@ DiffCode/install.sh        # 装到当前用户，不需要 root：~/.local/bin 
 
 需要带 GTK 3、glibc 2.35 及以上的桌面（Ubuntu 22.04、Debian 12、Fedora 36 或更新），X11 和 Wayland 都可以，另外需要 Git。`install.sh --uninstall` 可以卸载。配置在 `~/.config/DiffCode`，内置终端运行你的登录 shell，快捷键里 Mac 的 `⌘` 换成 `Ctrl`。有新版本时点「更新」，下载并核对后装到 DiffCode 所在的位置（装在 `~/.local/bin` 的通过新版的 `install.sh`），重启 DiffCode 后生效；装在你没有写权限的文件夹里时，改为提供下载。校验和在 `SHA256SUMS-linux.txt` 里。
 
-在终端里运行 `DiffCode [文件夹]`，或者在文件管理器里对文件夹选「打开方式 → DiffCode」，会把这个文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。对文本或代码文件选它，就在主窗口里打开这个文件；选中两个文件一起打开，就比较它们。不带文件夹时打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。`DiffCode a.conf b.conf` 比较两个文件，或两个文件夹。
+在终端里运行 `DiffCode [文件夹]`，或者在文件管理器里对文件夹选「打开方式 → DiffCode」，会把这个文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。对文本或代码文件选它，这个文件也在单独的窗口里打开；选中两个文件一起打开，就比较它们。不带文件夹时打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。`DiffCode a.conf b.conf` 比较两个文件，或两个文件夹。
 
-自己构建：需要 Rust 1.85 及以上、pkg-config 和 GTK 3 开发头文件（Debian/Ubuntu 上：`sudo apt install build-essential pkg-config libgtk-3-dev`），然后在 [`windows/`](windows/PORTING.md) 里运行 `cargo build --release -p diffcode`。
+自己构建：需要 Rust 1.87 及以上、pkg-config 和 GTK 3 开发头文件（Debian/Ubuntu 上：`sudo apt install build-essential pkg-config libgtk-3-dev`），然后在 [`windows/`](windows/PORTING.md) 里运行 `cargo build --release -p diffcode`。
 
 ### 从源码构建
 
@@ -182,6 +183,6 @@ Scripts/build-app.sh --install   # 构建 DiffCode.app，复制到 /Applications
 
 DiffCode 是自由软件，采用 [GNU 通用公共许可证 v3.0](LICENSE)。Copyright © 2026 the DiffCode authors.
 
-终端用的是 [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)，下载版的自动更新用的是 [Sparkle](https://sparkle-project.org)，二者都是 MIT 许可证，许可声明随应用分发（「关于 DiffCode」）。Windows 版用到 [alacritty_terminal](https://github.com/alacritty/alacritty)、[windows-rs](https://github.com/microsoft/windows-rs) 等 Rust 库，程序旁的 `THIRD-PARTY-NOTICES.txt` 列出全部组件及其许可证。
+终端用的是 [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)，下载版的自动更新用的是 [Sparkle](https://sparkle-project.org)，二者都是 MIT 许可证；还用到 [Zstandard](https://github.com/facebook/zstd) 的解压部分（BSD 许可证）。许可声明都随应用分发（「关于 DiffCode」）。Windows 版用到 [alacritty_terminal](https://github.com/alacritty/alacritty)、[windows-rs](https://github.com/microsoft/windows-rs) 等 Rust 库，程序旁的 `THIRD-PARTY-NOTICES.txt` 列出全部组件及其许可证。
 
 GPL 授权的是代码，不包括 DiffCode 这个名字和图标。如果你分发修改后的版本，请换一个名字和图标，方便大家区分。

@@ -17,12 +17,13 @@ struct CanvasHost: NSViewRepresentable {
 /// let go when the viewer shows something else, so that files of other kinds pay nothing for it.
 struct MarkdownHost: NSViewRepresentable {
     var settings: Settings
+    var width: CGFloat
     var attach: (MarkdownView) -> Void
 
     func makeNSView(context: Context) -> MarkdownView {
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let view = MarkdownView(theme: MarkdownTheme(dark: dark),
-                                metrics: MarkdownMetrics(codeSize: settings.fontSize, codeFamily: settings.codeFontFamily))
+                                metrics: MarkdownMetrics(codeSize: settings.fontSize, codeFamily: settings.codeFontFamily), width: width)
         attach(view)
         return view
     }
@@ -30,7 +31,7 @@ struct MarkdownHost: NSViewRepresentable {
     func updateNSView(_ view: MarkdownView, context: Context) {}
 }
 
-/// Right column: the diff or file viewer. With no project, for a file shown on its own while the list is empty.
+/// Right column: the diff or file viewer. With no project, all there is of a file's own window.
 struct ViewerPanel: View {
     let project: Project?
     @Environment(AppStore.self) private var store
@@ -65,7 +66,7 @@ struct ViewerPanel: View {
                     }
                     .frame(width: mode == .split ? width - rendered : width)
                     if mode != .source {
-                        MarkdownHost(settings: store.settings) { viewer.attachMarkdown($0) }
+                        MarkdownHost(settings: store.settings, width: rendered) { viewer.attachMarkdown($0) }
                             .frame(width: rendered)
                             .overlay(alignment: .leading) {
                                 if mode == .split { Rectangle().fill(Color.difHairline).frame(width: 1) }
@@ -267,7 +268,7 @@ private struct ViewerHeader: View {
     /// line under it. With one on screen, the header is as it always was; one kept open but not on screen (the lists
     /// picked nothing) shows as a tab, to come back to.
     private var tabbed: Project? {
-        guard let project, !store.viewer.isStandalone else { return nil }
+        guard let project else { return nil }
         let tabs = project.viewerTabs
         guard tabs.count > 1 || (tabs.count == 1 && project.activeTabID == nil) else { return nil }
         return project
@@ -350,8 +351,9 @@ private struct ViewerHeader: View {
             }
             if tabs == nil { Spacer(minLength: 8) }
             if viewer.request != nil {
-                // Closes the file on screen (#87), as the terminal's × closes its tab; with tabs, their own × do.
-                if tabs == nil, store.folders == nil {
+                // Closes the file on screen (#87), as the terminal's × closes its tab; with tabs, their own × do, and in a
+                // window of its own, that window's.
+                if tabs == nil, !store.hasNoProjects {
                     IconButton(symbol: "xmark", help: store.tip(L("Close File", "关闭文件"), "view.closeFile"), size: 11) {
                         store.closeViewerFile()
                     }
@@ -388,7 +390,8 @@ private struct ViewerHeader: View {
                     Divider().frame(height: 14)
                 }
                 if viewer.isTextDocument, shed < .buttons, showsCode, viewer.threeWay == nil {
-                    if viewer.isDiff {
+                    // Of what one of Codex's turns changed (#206) only those lines are there.
+                    if viewer.isDiff, viewer.document?.right.numbers == nil {
                         IconButton(symbol: "arrow.down.and.line.horizontal.and.arrow.up",
                                    help: L("Collapse Unchanged Lines", "折叠未变更的行"), isActive: store.settings.foldUnchanged, size: 12.5) {
                             viewer.toggleFolding()
@@ -398,7 +401,7 @@ private struct ViewerHeader: View {
                         viewer.toggleWrap()
                     }
                 }
-                if viewer.isTextDocument, shed < .buttons, showsCode, store.folders == nil, viewer.threeWay == nil {
+                if viewer.isTextDocument, shed < .buttons, showsCode, !store.hasNoProjects, viewer.threeWay == nil {
                     let available = viewer.annotating || viewer.canAnnotate
                     IconButton(symbol: "person.text.rectangle", help: L("Annotate with Git Blame", "逐行追溯 (Blame)：每行最后由谁在何时修改"),
                                isActive: viewer.annotating, size: 12.5) {
@@ -416,7 +419,16 @@ private struct ViewerHeader: View {
                     IconButton(symbol: "magnifyingglass", help: L("Find in File (⌘F)", "在文件中查找 (⌘F)"), isActive: viewer.findVisible) {
                         if viewer.findVisible { viewer.hideFind() } else { viewer.showFind() }
                     }
-                    if store.folders == nil { Divider().frame(height: 14) }
+                    if !store.hasNoProjects || store.canShowInProject { Divider().frame(height: 14) }
+                }
+            }
+            // From a file's own window to its repository in the main one.
+            if store.canShowInProject {
+                let help = store.tip(L("Its changes and history, in the main window", "在主窗口里看它的改动和历史"), AppStore.showInProjectCommand)
+                if shed == .nothing {
+                    LabelButton(symbol: "sidebar.left", title: AppStore.showInProjectTitle, help: help) { store.showInProject() }
+                } else {
+                    IconButton(symbol: "sidebar.left", help: AppStore.showInProjectTitle + " · " + help) { store.showInProject() }
                 }
             }
             // What the window shows, and the floor plan it lies by (#43): here while the viewer shows.
@@ -437,12 +449,12 @@ private struct PathLabel: View {
     /// The time taken to load, diff and highlight the file: in the path's tooltip, not in the header, where it was a
     /// number that changed with every file.
     var milliseconds: Double = 0
-    /// A file in no repository, shown on its own: its folder is where it is on the disk.
+    /// A file on its own: its folder is where it is on the disk.
     var standalone = false
 
     var body: some View {
         let name = (request.path as NSString).lastPathComponent
-        let directory = standalone ? (request.root.path as NSString).abbreviatingWithTildeInPath
+        let directory = standalone ? (request.root.appendingPathComponent(request.path).deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
                                    : (request.path as NSString).deletingLastPathComponent
         HStack(spacing: 6) {
             Text(name)

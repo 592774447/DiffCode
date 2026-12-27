@@ -71,6 +71,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 - Merge conflicts get a banner with *Continue*, *Skip* and *Abort*. A file in conflict opens in three panes: HEAD's version on the left, the incoming one on the right, and between them the result, which you can edit. The arrows beside a conflict take one side or both, `F7` goes to the next one still open, and every step can be undone. Two panes, with *Keep HEAD*, *Take Incoming* or *Both* on every conflict, are a click away.
 - When a submodule is at another commit, its diff names the commit before and after, and *Rollback…* takes it back to the one the repository records, never touching changes inside that are not committed.
 - Stashes, blame (annotate) with commit details on hover, history of a file or of the selected lines, and *Compare with Branch* to review everything an agent did since it branched off — committed and uncommitted together, with the commits only on each side a click away. Any two branches or commits can be compared as well, without checking them out.
+- Where Codex has worked on a project, right-click a file and choose *Codex Edit History*: every turn of Codex's that changed the file, with your prompt and that turn's diff, read from the records Codex keeps on your computer. In other projects the menus stay as they are.
 
 **Everything else**
 - Dark, light or system appearance. In **Settings ▸ Themes**, choose separate light and dark palettes from DiffCode's own colors, Solarized, Dracula or [a theme of your own](themes/README.md). English or Simplified Chinese interface. Your choice of font for code and for the terminal (say, the Nerd Font your prompt draws its icons with), and separate font sizes for code, interface and terminal.
@@ -119,7 +120,7 @@ diffcode ~/work/app     # the same repository again brings its window forward
 diffcode a.conf b.conf  # compare two files, or two folders; a file can be server:/etc/app.conf
 ```
 
-A text or code file has DiffCode under **Open With** in Finder, and opens in the main window. Two files opened together are compared.
+A text or code file has DiffCode under **Open With** in Finder. It opens in a window of its own, as does a file dropped on DiffCode or named after `diffcode`: Markdown reads as a page and can be edited, and what another program writes to the file shows at once. For a file in a repository, *Show in Project* takes you to its changes and history in the main window. Two files opened together are compared.
 
 ### Windows
 
@@ -129,7 +130,7 @@ The installer is not code-signed — certificates cost money every year — so t
 
 The Windows version is a native Win32 app written in Rust, in [`windows/`](windows/PORTING.md). It has the same features; shortcuts follow the IDE's Windows keymap (`Ctrl` where the Mac uses `⌘`), and `Ctrl+/` lists them all. The built-in terminal runs PowerShell or cmd.
 
-With the installer, typing `DiffCode` in Explorer's address bar opens the folder you are looking at in a window of its own: its repositories alone, your project list untouched. Opening the same repository again brings its window forward. A text or code file has DiffCode under **Open with** in its right-click menu, and opens in the main window. The installer also offers to add **Open in DiffCode** to the right-click menu of folders (on Windows 11 under *Show more options*) and to put DiffCode on your `PATH`, so `DiffCode [folder]` works in a terminal, and `DiffCode a.conf b.conf` compares two files or two folders; started there without a folder, it opens the one the terminal is in (the main window from your home folder).
+With the installer, typing `DiffCode` in Explorer's address bar opens the folder you are looking at in a window of its own: its repositories alone, your project list untouched. Opening the same repository again brings its window forward. A text or code file has DiffCode under **Open with** in its right-click menu, and opens in a window of its own too, as does a file dropped on DiffCode. The installer also offers to add **Open in DiffCode** to the right-click menu of folders (on Windows 11 under *Show more options*) and to put DiffCode on your `PATH`, so `DiffCode [folder]` works in a terminal, and `DiffCode a.conf b.conf` compares two files or two folders; started there without a folder, it opens the one the terminal is in (the main window from your home folder).
 
 ### Linux
 
@@ -142,9 +143,9 @@ DiffCode/install.sh        # for your account, no root: ~/.local/bin and the app
 
 It runs on a desktop with GTK 3 and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer), on X11 or Wayland, and needs Git. `install.sh --uninstall` removes it again. Settings live in `~/.config/DiffCode`, the built-in terminal runs your login shell, and shortcuts use `Ctrl` where the Mac uses `⌘`. When a new version is out, *Update* downloads it, checks it and installs it where DiffCode is (through the new `install.sh` for `~/.local/bin`); it is used once DiffCode restarts. A copy in a folder you cannot write to offers the download instead. Checksums are in `SHA256SUMS-linux.txt`.
 
-`DiffCode [folder]` in a terminal, or **Open With → DiffCode** on a folder in your file manager, opens that folder in a window of its own: its repositories alone, your project list untouched. Opening the same repository again brings its window forward. A text or code file opens in the main window, and two opened together are compared. Without a folder, `DiffCode` opens the one the terminal is in (the main window from your home folder). `DiffCode a.conf b.conf` compares two files, or two folders.
+`DiffCode [folder]` in a terminal, or **Open With → DiffCode** on a folder in your file manager, opens that folder in a window of its own: its repositories alone, your project list untouched. Opening the same repository again brings its window forward. A text or code file opens in a window of its own too, and two opened together are compared. Without a folder, `DiffCode` opens the one the terminal is in (the main window from your home folder). `DiffCode a.conf b.conf` compares two files, or two folders.
 
-To build it yourself: Rust 1.85 or later, pkg-config and the GTK 3 development headers (on Debian/Ubuntu, `sudo apt install build-essential pkg-config libgtk-3-dev`), then `cargo build --release -p diffcode` in [`windows/`](windows/PORTING.md).
+To build it yourself: Rust 1.87 or later, pkg-config and the GTK 3 development headers (on Debian/Ubuntu, `sudo apt install build-essential pkg-config libgtk-3-dev`), then `cargo build --release -p diffcode` in [`windows/`](windows/PORTING.md).
 
 ### Build from source
 
@@ -209,6 +210,6 @@ Bug reports, ideas and pull requests are welcome — see [CONTRIBUTING.md](CONTR
 
 DiffCode is free software under the [GNU General Public License v3.0](LICENSE). Copyright © 2026 the DiffCode authors.
 
-It uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the terminal and, in the downloadable edition, [Sparkle](https://sparkle-project.org) for updates, both under the MIT license; their notices ship inside the app (*About DiffCode*). The Windows version builds on Rust crates such as [alacritty_terminal](https://github.com/alacritty/alacritty) and [windows-rs](https://github.com/microsoft/windows-rs); `THIRD-PARTY-NOTICES.txt` beside the program lists them all with their licenses.
+It uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the terminal and, in the downloadable edition, [Sparkle](https://sparkle-project.org) for updates, both under the MIT license, and the decoder of [Zstandard](https://github.com/facebook/zstd) under the BSD license; their notices ship inside the app (*About DiffCode*). The Windows version builds on Rust crates such as [alacritty_terminal](https://github.com/alacritty/alacritty) and [windows-rs](https://github.com/microsoft/windows-rs); `THIRD-PARTY-NOTICES.txt` beside the program lists them all with their licenses.
 
 The GPL covers the code, not the DiffCode name or icon. If you distribute a modified version, please give it a different name and icon so people can tell the two apart.

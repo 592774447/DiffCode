@@ -77,10 +77,17 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     var onSelectionChange: (() -> Void)?
     /// Escape, with nothing of the view's own to close.
     var onExit: (() -> Void)?
+    /// A key scrolled the page, one that cannot be typed in.
+    var onScrollKey: (() -> Void)?
     /// The outline was asked for from the context menu.
     var onOutline: (() -> Void)?
     /// Export as HTML or as PDF was picked from the menu.
     var onExport: ((MarkdownExportFormat) -> Void)?
+    /// Files that are none to put in the page are held over it, or no longer (`dropped` nil), or were let go there: they are the
+    /// window's to take.
+    var onFiles: ((_ over: Bool, _ dropped: [URL]?) -> Void)?
+    /// Those being held over the page now.
+    private var filesOver: [URL]?
 
     /// The text is being set from outside: not a change to report.
     private var isSyncing = false
@@ -194,9 +201,10 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     /// The room left of the text for the bars that mark changes, and at least this much on its right.
     static let margin: CGFloat = 28
 
-    /// Puts the column of text in the middle of the view, no wider than reads well.
+    /// Puts the column of text in the middle of the view, no wider than reads well. SwiftUI takes all the room from a view
+    /// while it puts it in its place: the text is not laid out for that.
     private func placeColumn() {
-        guard let container = textContainer else { return }
+        guard let container = textContainer, bounds.width > 1 else { return }
         let column = max(120, min(metrics.maxWidth, bounds.width - Self.margin * 2))
         let inset = NSSize(width: max(Self.margin, ((bounds.width - column) / 2).rounded(.down)), height: 30)
         if textContainerInset != inset { textContainerInset = inset }
@@ -225,8 +233,20 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
 
     // MARK: Text
 
-    /// The source.
+    /// The source; where the page is only read, without what is too long for it (`excerpt`).
     var source: String { storage.string }
+
+    /// What the text to come next leaves out: set just before that text, and never for a page that is typed in.
+    var excerpt: MarkdownExcerpt? {
+        didSet { images.data = excerpt?.data ?? [:] }
+    }
+
+    /// What is copied (or dragged out) is the file's text, also where the page holds less of it.
+    override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard type == .string, let excerpt else { return super.writeSelection(to: pasteboard, type: type) }
+        let page = storage.string as NSString
+        return pasteboard.setString(selectedRanges.map { excerpt.whole($0.rangeValue, of: page) }.joined(separator: "\n"), forType: .string)
+    }
 
     /// Shows a new document.
     /// - Parameter revision: the commit the document is the version of, whose pictures it shows; nil for the
@@ -833,7 +853,46 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         if !pasteLink() { pasteAsPlainText(sender) }
     }
 
+    /// The files being dragged, when the page has no use for them. A text view would type their paths; pictures go into the page
+    /// (`insertPictures`), and rows of the window's own lists are left as they are.
+    private func filesForWindow(_ sender: NSDraggingInfo) -> [URL]? {
+        guard onFiles != nil, RowDrag.current == nil,
+              let files = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              !files.isEmpty, !isEditable || !files.allSatisfy(MarkdownAssets.isPicture) else { return nil }
+        return files
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        filesOver = filesForWindow(sender)
+        guard filesOver != nil else { return super.draggingEntered(sender) }
+        onFiles?(true, nil)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        filesOver != nil ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        guard filesOver != nil else { return super.draggingExited(sender) }
+        filesOver = nil
+        onFiles?(false, nil)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        filesOver != nil || super.prepareForDragOperation(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        guard filesOver != nil else { return super.concludeDragOperation(sender) }
+        filesOver = nil
+    }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let filesOver {
+            onFiles?(false, filesOver)
+            return true
+        }
         let index = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
         if insertPictures(from: sender.draggingPasteboard, at: index) {
             window?.makeFirstResponder(self)
@@ -844,6 +903,11 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
 
     override func cancelOperation(_ sender: Any?) {
         if hasMarkedText() { super.cancelOperation(sender) } else { onExit?() }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        super.keyDown(with: event)
+        if !isEditable, CodeCanvasView.scrollKeys.contains(event.keyCode) { onScrollKey?() }
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -1472,15 +1536,21 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
 
     // MARK: Scrolling with the source
 
-    /// The line at the top of what shows, and how far into it the top is (0 up to 1).
     /// What covers the top of the scroll view (the window's title bar and the viewer's header, which the scroll
     /// view keeps clear of with an inset): what shows starts below it.
     private var coveredTop: CGFloat { enclosingScrollView?.contentInsets.top ?? 0 }
 
-    func topLinePosition() -> (line: Int, fraction: CGFloat) {
+    /// What shows of the page, from its top to its bottom.
+    private var shown: (top: CGFloat, height: CGFloat) {
+        guard let clip = enclosingScrollView?.contentView.bounds else { return (visibleRect.minY, visibleRect.height) }
+        return (clip.minY + coveredTop, clip.height - coveredTop)
+    }
+
+    /// The line at the top of what shows, and how far into it the top is (0 up to 1).
+    /// - Parameter share: how far down what shows, for a line further down than its top.
+    func topLinePosition(down share: CGFloat = 0) -> (line: Int, fraction: CGFloat) {
         guard !document.lines.isEmpty, storage.length > 0, let container = textContainer else { return (0, 0) }
-        let shownTop = enclosingScrollView.map { $0.contentView.bounds.minY + coveredTop } ?? visibleRect.minY
-        let y = shownTop - textContainerOrigin.y
+        let y = shown.top + shown.height * share - textContainerOrigin.y
         guard y > 0 else { return (0, 0) }
         let glyph = manager.glyphIndex(for: NSPoint(x: 0, y: y), in: container)
         let index = document.lineIndex(at: manager.characterIndexForGlyph(at: glyph))
@@ -1496,8 +1566,49 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         if line > 0 || fraction > 0, let rect = lineRect(line) {
             y = textContainerOrigin.y + rect.minY + rect.height * fraction
         }
+        scroll(toY: y, in: scrollView)
+    }
+
+    /// Brings a line into view when it is not, a third down what shows.
+    func reveal(line index: Int) {
+        guard let scrollView = enclosingScrollView, let rect = markRect(index) else { return }
+        let y = textContainerOrigin.y + rect.minY
+        if y < shown.top + 20 || y + rect.height > shown.top + shown.height - 40 { scroll(toY: y - shown.height * 0.3, in: scrollView) }
+    }
+
+    /// Which of `lines`, in their order, is the first to start below the top of what shows; going back, the last to start above it
+    /// or in its upper quarter.
+    func nextLine(of lines: [Int], forward: Bool) -> Int? {
+        let there = topLinePosition(down: forward ? 0 : 0.25).line
+        // The rows of a table, and the lines of a figure, all stand in the place of its first line: which is where, is asked of
+        // the layout.
+        let block = document.tables.first { $0.lines.contains(there) }?.lines ?? drawnLines(there)
+        func place(_ line: Int) -> CGFloat { ((markRect(line)?.minY ?? 0) + textContainerOrigin.y - shown.top) / max(1, shown.height) }
+        if forward { return lines.firstIndex { $0 > there && (block?.contains($0) != true || place($0) > 0) } }
+        return lines.lastIndex { $0 < there || (block?.contains($0) == true && place($0) < 0.25) }
+    }
+
+    /// The caret goes to a line, though nobody has put it anywhere: what is typed goes there, and until then the page shows as it
+    /// reads.
+    func restCaret(atLine index: Int) {
+        guard document.lines.indices.contains(index) else { return }
+        if cellEditor != nil { closeCellEditor(focusPage: window?.firstResponder === cellEditor) }
+        var at = document.lines[index].textStart
+        // In a row of a table drawn as one, the text of its first cell.
+        if let cell = MarkdownTables.cell(at: at, in: document, text: string as NSString) { at = cell.range.lowerBound }
+        isSyncing = true
+        setSelectedRange(NSRange(location: at, length: 0))
+        isSyncing = false
+        guard caretPlaced else { return }
+        caretPlaced = false
+        updateReveal()
+        updateInsertionPointStateAndRestartTimer(false)
+    }
+
+    /// Scrolls so that `y` is at the top of what shows, or as near as the page's ends let it.
+    private func scroll(toY y: CGFloat, in scrollView: NSScrollView) {
         let top = coveredTop
-        // The line was just laid out (to find where it is), but the view grows to it only later: grow it now, or
+        // A line was just laid out (to find where it is), but the view grows to it only later: grow it now, or
         // the scroll would stop at its old end.
         if y - top > frame.height - scrollView.contentView.bounds.height { sizeToFit() }
         let limit = max(-top, frame.height - scrollView.contentView.bounds.height + scrollView.contentInsets.bottom)
@@ -1658,12 +1769,18 @@ final class MarkdownView: NSView {
     let scrollView = NSScrollView()
     /// Called whenever the view shows another part of the text, for a view beside it to follow.
     var onScrolled: (() -> Void)?
+    /// Called when it is scrolled by hand.
+    var onUserScroll: (() -> Void)?
+    private var isLaidOut = false
+    private var laidOutActions: [() -> Void] = []
 
     override var isFlipped: Bool { true }
 
-    init(theme: MarkdownTheme, metrics: MarkdownMetrics) {
+    /// - Parameter width: how wide the view is going to be, if that is known: text it gets before it has its place is laid out
+    ///   for that width at once, and not a second time.
+    init(theme: MarkdownTheme, metrics: MarkdownMetrics, width: CGFloat = 0) {
         textView = MarkdownTextView(theme: theme, metrics: metrics)
-        super.init(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        super.init(frame: NSRect(x: 0, y: 0, width: width > 1 ? width : 600, height: 400))
         scrollView.drawsBackground = true
         scrollView.backgroundColor = theme.background
         scrollView.borderType = .noBorder
@@ -1681,16 +1798,33 @@ final class MarkdownView: NSView {
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(clipBoundsChanged), name: NSView.boundsDidChangeNotification,
                                                object: scrollView.contentView)
+        // A scroll view as AppKit has it tells of the start of a gesture only, and with this one of an ordinary mouse's wheel too.
+        NotificationCenter.default.addObserver(self, selector: #selector(scrolledByHand), name: NSScrollView.didLiveScrollNotification,
+                                               object: scrollView)
+        textView.onScrollKey = { [weak self] in self?.scrolledByHand() }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     @objc private func clipBoundsChanged() { onScrolled?() }
 
+    @objc private func scrolledByHand() { onUserScroll?() }
+
+    /// Runs `action` once the view has its size in a window, at once if it does: where a line of the page is depends on how wide
+    /// the page is.
+    func whenLaidOut(_ action: @escaping () -> Void) {
+        if isLaidOut, window != nil { action() } else { laidOutActions.append(action) }
+    }
+
     override func layout() {
         super.layout()
         scrollView.frame = bounds
         fitTextWidth()
+        guard window != nil, bounds.width > 1, bounds.height > 1 else { return }
+        isLaidOut = true
+        let actions = laidOutActions
+        laidOutActions = []
+        actions.forEach { $0() }
     }
 
     /// The text is as wide as what shows of it, and its column is centred in that. It starts at the clip view's

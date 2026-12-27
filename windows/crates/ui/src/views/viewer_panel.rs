@@ -34,9 +34,9 @@ pub struct ImageCache {
 }
 
 pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
-    // A file opened on its own shows with no project too, where the welcome would be.
+    // Two folders and a file in a window of its own show with no project.
     let id = app.selected;
-    if id.is_none() && !app.viewer.loose && app.folders.is_none() {
+    if id.is_none() && !app.has_no_projects() {
         return;
     }
     let t = ui.theme;
@@ -79,7 +79,7 @@ fn viewer_body(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     app.viewer.text_width = area.w;
     // The canvas.
     let focused = ui.has_focus(ids::canvas());
-    if app.viewer.request.is_none() && app.folders.is_some() {
+    if app.viewer.request.is_none() && app.has_own_header() {
         return;
     }
     if app.viewer.request.is_none() {
@@ -218,6 +218,7 @@ pub(super) fn text_content(app: &mut App, ui: &mut Ui, platform: &mut dyn Platfo
                 MdAction::Edited => actions.push(CanvasAction::Edited),
                 MdAction::Exit => actions.push(CanvasAction::Exit),
                 MdAction::Zoom(delta) => actions.push(CanvasAction::Zoom(delta)),
+                MdAction::UserScrolled => actions.push(CanvasAction::UserScrolled),
                 MdAction::Scrolled => {
                     viewer.canvas_follows_markdown();
                     ui.request_repaint();
@@ -291,6 +292,25 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
             divider(ui, &mut right);
         }
     }
+    // From a file's own window to its changes and its history; in a narrow one without the words.
+    if app.can_show_in_project() {
+        let (title, tip) = (l("Show in Project", "在项目中查看"), l("Its changes and history, in the main window", "在主窗口里看它的改动和历史"));
+        let id = Id::new("viewer-in-project");
+        let w = super::git_graph::bar_button_width(ui, &title);
+        let clicked = if right - w >= rect.x + t.s(if app.viewer.markdown_mode.is_some() { 420.0 } else { 300.0 }) {
+            let mut x = right - w;
+            right = x - t.s(2.0);
+            super::git_graph::bar_button(ui, id, &mut x, cy, Icon::PanelLeft, &title, &tip)
+        } else {
+            icon_button(ui, id, next(&mut right), Icon::PanelLeft, &format!("{title}\n{tip}"), true, false).clicked
+        };
+        if clicked {
+            app.show_in_project();
+        }
+        if has_request && essential(right, 1.0) {
+            divider(ui, &mut right);
+        }
+    }
     if has_request && essential(right, 1.0) {
         let find = app.viewer.find_visible;
         if icon_button(ui, Id::new("viewer-find"), next(&mut right), Icon::Search, &app.tip(l("Find in File", "在文件中查找"), "nav.find"), is_text, find).clicked {
@@ -309,9 +329,10 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
         let shows_code = markdown != Some(MarkdownMode::Rendered) && app.viewer.three_way().is_none();
         let kept = if markdown.is_some() { 4.0 } else { 0.0 };
         let fits = |right: f32, count: f32| fits(right, count + kept);
-        // Two folders (#146) are in no history to blame, and their list has a file picked while it has any.
-        let folders = app.folders.is_some();
-        if is_text && shows_code && !folders && fits(right, 1.0) {
+        // Two folders (#146) are in no history to blame, and their list has a file picked while it has any. A file's own
+        // window has neither, and closes with its own button.
+        let in_project = !app.has_no_projects();
+        if is_text && shows_code && in_project && fits(right, 1.0) {
             let annotating = app.viewer.annotating;
             let available = annotating || app.viewer.can_annotate();
             let r = next(&mut right);
@@ -328,7 +349,9 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
                 app.toggle_wrap();
             }
         }
-        if is_diff && shows_code && fits(right, 1.0) {
+        // Of what one of Codex's turns changed (#206) only those lines are there.
+        let is_whole = app.viewer.document().is_some_and(|d| d.right.numbers().is_none());
+        if is_diff && shows_code && is_whole && fits(right, 1.0) {
             let folds = app.settings.fold_unchanged;
             if icon_button(ui, Id::new("viewer-fold"), next(&mut right), Icon::ArrowMinimizeVertical, &l("Collapse Unchanged Lines", "折叠未变更的行"), true, folds).clicked {
                 app.toggle_folding();
@@ -385,7 +408,7 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
             }
         }
         // Closes the file on screen (#87), as the terminal's ✕ closes its tab; with tabs, their own ✕ do.
-        if tabbed.is_none() && !folders && fits(right, 1.0) {
+        if tabbed.is_none() && in_project && fits(right, 1.0) {
             let r = next(&mut right);
             let hover = ui.interact(Id::new("viewer-close"), r);
             if hover.hovered {
@@ -421,12 +444,11 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
     let difference = doc_stats.and_then(|_| difference_label(app));
     let small = t.font(11.0);
     let name = crate::core::util::file_name(&request.path).to_string();
-    // A file opened on its own is named with the folder it is in, as it is in no project.
-    let loose = app.viewer.loose;
-    let directory = if loose {
-        request.root.to_string_lossy().into_owned()
-    } else {
-        crate::core::util::parent_dir(&request.path).to_string()
+    // In a window of its own the file is named with the whole folder it is in: there is no project to tell where it is.
+    let alone = app.file_window.as_ref().map(|w| w.file.path.clone());
+    let directory = match alone.as_ref().and_then(|file| file.parent()) {
+        Some(folder) => folder.to_string_lossy().into_owned(),
+        None => crate::core::util::parent_dir(&request.path).to_string(),
     };
     let name_font = t.font_w(13.0, Weight::Semibold);
     // What does not fit beside the name gives way: the difference count first, then the line counts, then the chip.
@@ -489,10 +511,10 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
         x += w + t.s(8.0);
     }
     let hover = ui.interact(Id::new("viewer-path"), Rect::new(label_start, rect.y, (x - label_start).max(0.0), rect.h));
-    let mut tip = match &request.old_path {
-        _ if loose => crate::core::diff::join_repo_path(&request.root, &request.path).to_string_lossy().into_owned(),
-        Some(old) => format!("{old} → {}", request.path),
-        None => request.path.clone(),
+    let mut tip = match (&alone, &request.old_path) {
+        (Some(file), _) => file.to_string_lossy().into_owned(),
+        (_, Some(old)) => format!("{old} → {}", request.path),
+        _ => request.path.clone(),
     };
     // The time taken to load, diff and highlight the file: here, not in the header, where it was a number that changed
     // with every file.
@@ -1346,5 +1368,350 @@ fn byte_size(n: usize) -> String {
         format!("{:.1} KB", n / 1000.0)
     } else {
         format!("{:.1} MB", n / 1_000_000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::app::change_tree::ChangeRow;
+    use crate::app::project::Project;
+    use crate::app::settings::Settings;
+    use crate::input::Modifiers;
+    use crate::markdown::export::NoPainter;
+    use crate::markdown::layout::tests::FakeBackend;
+    use crate::platform::desk::Desk;
+    use crate::theme::Theme;
+    use crate::theme_file::builtin;
+    use crate::ui::UiState;
+
+    /// A window at a repository with changed Markdown, which its settings show as it reads.
+    struct Window {
+        app: App,
+        root: PathBuf,
+        state: UiState,
+        _dir: tempfile::TempDir,
+    }
+
+    const ROOM: Size = Size { w: 760.0, h: 420.0 };
+
+    /// A page of 60 parts, with what each of `changed` says changed.
+    fn parts(changed: &[usize]) -> String {
+        let said = |n: usize| if changed.contains(&n) { ", said otherwise" } else { "" };
+        (1..=60).map(|n| format!("## Part {n}\n\nWhat part {n} is about{}.\n\n", said(n))).collect()
+    }
+
+    /// The line that says what a part is about.
+    fn line_of(part: usize) -> usize {
+        part * 4 - 2
+    }
+
+    /// Files as they were committed, and as they are now.
+    fn window(files: &[(&str, String, String)]) -> Option<Window> {
+        if !crate::core::git::is_available() {
+            return None;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("shop");
+        std::fs::create_dir_all(&root).unwrap();
+        let write = |now: bool| files.iter().for_each(|(path, before, after)| std::fs::write(root.join(path), if now { after } else { before }).unwrap());
+        let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&root).status().unwrap().success(), "git {args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "Test Author"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+            git(&["config", key, value]);
+        }
+        write(false);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        write(true);
+
+        let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
+        app.viewer.markdown_views = (MarkdownMode::Rendered, MarkdownMode::Rendered);
+        app.projects = vec![Project::new(1, root.clone())];
+        app.selected = Some(1);
+        app.projects[0].refresh();
+        let mut window = Window { app, root, state: UiState::default(), _dir: dir };
+        window.settle(|app| app.projects[0].has_loaded && !app.projects[0].is_refreshing);
+        Some(window)
+    }
+
+    impl Window {
+        /// Until `done`, and the file on screen is read and drawn.
+        fn settle(&mut self, done: impl Fn(&App) -> bool) {
+            for _ in crate::patience() {
+                self.app.tick();
+                self.app.drain_events();
+                if done(&self.app) {
+                    self.app.sync_viewer();
+                    if !self.app.viewer.is_loading && self.app.viewer.document().is_some() {
+                        self.draw(None);
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{:?}", self.app.viewer.request);
+        }
+
+        /// A frame, with something that happens to the page, which has the keyboard.
+        fn draw(&mut self, event: Option<Event>) {
+            if let Some(event) = &event {
+                self.state.observe(event);
+            }
+            let theme = Theme::new(builtin("default").unwrap(), false, 13.0, 13.0);
+            let mut painter = NoPainter;
+            let mut ui = Ui::begin(&mut self.state, &mut painter, &FakeBackend, &theme, event, ROOM);
+            ui.focus(ids::markdown());
+            text_content(&mut self.app, &mut ui, &mut Desk::default(), Rect::new(0.0, 0.0, ROOM.w, ROOM.h));
+            ui.finish();
+        }
+
+        /// A click on a file in the Changes list.
+        fn pick(&mut self, path: &str) {
+            self.app.projects[0].selected_change_id = Some(ChangeRow::file_id(path));
+            self.app.change_selection_changed(1);
+            self.app.picked_in_list(1);
+            self.settle(|app| app.viewer.request.as_ref().is_some_and(|r| r.path == path));
+        }
+
+        /// F7, or Shift+F7.
+        fn step(&mut self, delta: i32) {
+            self.app.viewer.step_difference(delta);
+            self.draw(None);
+        }
+
+        fn wheel(&mut self, by: f32) {
+            self.draw(Some(Event::Wheel { pos: Point::new(300.0, 200.0), delta: Point::new(0.0, by), mods: Modifiers::NONE }));
+        }
+
+        fn shows(&self, line: usize) -> bool {
+            self.app.viewer.markdown.as_ref().expect("a page").shows_line(line)
+        }
+
+        /// The line at the top of what shows.
+        fn top(&self) -> usize {
+            match self.app.viewer.markdown_mode {
+                Some(MarkdownMode::Rendered) => self.app.viewer.markdown.as_ref().expect("a page").top_line_position().0,
+                _ => self.app.viewer.canvas.top_line_position().0,
+            }
+        }
+
+        fn shown_parts(&self) -> Vec<usize> {
+            (1..=60).filter(|n| self.shows(line_of(*n))).collect()
+        }
+
+        /// Frame after frame: the code view glides to a change, and the page beside it follows.
+        fn draw_until_shown(&mut self, part: usize) {
+            for _ in crate::patience() {
+                self.draw(None);
+                if self.shows(line_of(part)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{:?}", self.shown_parts());
+        }
+
+        fn text(&self) -> String {
+            self.app.viewer.document().unwrap().right.lines().join("\n")
+        }
+    }
+
+    fn notes_and_others() -> Option<Window> {
+        window(&[("notes.md", parts(&[]), parts(&[20, 50])), ("other.md", parts(&[]), parts(&[40])), ("z.txt", "one\n".into(), "two\n".into())])
+    }
+
+    /// Shown as it reads, a comparison starts at its first change, like the code view and the two side by side: it stayed at the
+    /// top of the page.
+    #[test]
+    fn a_comparison_shown_as_it_reads_starts_at_its_first_change() {
+        let Some(mut w) = notes_and_others() else { return };
+        assert_eq!(w.app.viewer.request.as_ref().map(|r| r.path.as_str()), Some("notes.md"));
+        assert_eq!(w.app.viewer.markdown_mode, Some(MarkdownMode::Rendered));
+        assert!(w.shows(line_of(20)), "{:?}", w.shown_parts());
+        assert_eq!(w.app.viewer.focused_hunk(), Some(0));
+        w.step(1);
+        assert!(w.shows(line_of(50)), "{:?}", w.shown_parts());
+        assert_eq!(w.app.viewer.focused_hunk(), Some(1));
+
+        // Another file, in a page of its own.
+        w.pick("other.md");
+        assert!(w.shows(line_of(40)) && !w.shows(line_of(50)), "{:?}", w.shown_parts());
+
+        // Back with Shift+F7: at the last change.
+        w.step(-1);
+        w.step(-1);
+        w.settle(|app| app.viewer.request.as_ref().is_some_and(|r| r.path == "notes.md"));
+        assert!(w.shows(line_of(50)), "{:?}", w.shown_parts());
+        assert_eq!(w.app.viewer.focused_hunk(), Some(1));
+    }
+
+    /// The caret is where the change is, though it does not show until it is put somewhere: what is typed goes there, and not to
+    /// the start of the file, out of sight.
+    #[test]
+    fn typing_starts_where_the_page_does() {
+        let Some(mut w) = notes_and_others() else { return };
+        w.draw(Some(Event::Text("X".into())));
+        let text = w.text();
+        assert!(text.starts_with("## Part 1\n"), "{}", text.lines().next().unwrap());
+        assert_eq!(text.lines().nth(line_of(20)), Some("XWhat part 20 is about, said otherwise."));
+    }
+
+    /// At a line asked for, be it a change or not, in a page that is made for it and in one that is there.
+    #[test]
+    fn a_line_asked_for_shows_in_the_page() {
+        let Some(mut w) = notes_and_others() else { return };
+        w.pick("z.txt");
+        w.app.open_file(1, "other.md".into(), Some(line_of(30) + 1));
+        w.settle(|app| app.viewer.request.as_ref().is_some_and(|r| r.path == "other.md"));
+        assert!(w.shows(line_of(30)) && !w.shows(line_of(40)), "{:?}", w.shown_parts());
+        w.app.open_file(1, "other.md".into(), Some(line_of(10) + 1));
+        w.settle(|_| true);
+        assert!(w.shows(line_of(10)) && !w.shows(line_of(30)), "{:?}", w.shown_parts());
+    }
+
+    /// A tab comes back at the place its page was left at, also one left again before it was read.
+    #[test]
+    fn a_tab_comes_back_to_its_place_in_the_page() {
+        let Some(mut w) = notes_and_others() else { return };
+        w.pick("notes.md");
+        w.app.pin_preview();
+        w.wheel(900.0);
+        let left = w.shown_parts();
+        assert!(!left.contains(&20) && !left.contains(&1), "{left:?}");
+        w.pick("z.txt");
+        w.pick("notes.md");
+        assert_eq!(w.shown_parts(), left);
+        // On the way to it, and away again.
+        w.pick("z.txt");
+        let tab = w.app.projects[0].viewer_tabs[0].id;
+        w.app.activate_viewer_tab(1, tab);
+        w.app.drain_events();
+        w.pick("z.txt");
+        w.pick("notes.md");
+        assert_eq!(w.shown_parts(), left);
+    }
+
+    /// The way Markdown shows was changed in another tab: this one is at the same line, shown the new way.
+    #[test]
+    fn a_tab_comes_back_to_its_line_shown_the_other_way() {
+        let Some(mut w) = notes_and_others() else { return };
+        w.pick("notes.md");
+        w.app.pin_preview();
+        w.wheel(900.0);
+        let top = w.top();
+        assert!(top > line_of(20));
+        w.pick("other.md");
+        w.app.viewer.set_markdown_mode(MarkdownMode::Source);
+        w.draw(None);
+        w.pick("notes.md");
+        assert_eq!((w.app.viewer.markdown_mode, w.top()), (Some(MarkdownMode::Source), top));
+        w.app.viewer.canvas.scroll_to_line_top(line_of(45), 0.0);
+        w.draw(None);
+        w.pick("other.md");
+        w.app.viewer.set_markdown_mode(MarkdownMode::Rendered);
+        w.draw(None);
+        w.pick("notes.md");
+        assert_eq!((w.app.viewer.markdown_mode, w.top()), (Some(MarkdownMode::Rendered), line_of(45)));
+    }
+
+    /// The text and the page take turns: at the same line, with F7 going on from the same change, and typing in sight.
+    #[test]
+    fn the_text_goes_on_where_the_page_was_and_the_page_where_the_text_was() {
+        let Some(mut w) = window(&[("notes.md", parts(&[]), parts(&[10, 30, 50]))]) else { return };
+        w.step(1);
+        assert_eq!(w.app.viewer.focused_hunk(), Some(1));
+        let top = w.top();
+        w.app.viewer.set_markdown_mode(MarkdownMode::Source);
+        w.draw(None);
+        assert_eq!((w.app.viewer.focused_hunk(), w.top()), (Some(1), top));
+        w.app.viewer.canvas.scroll_to_line_top(line_of(40), 0.0);
+        w.draw(None);
+        w.app.viewer.set_markdown_mode(MarkdownMode::Rendered);
+        w.draw(None);
+        assert_eq!(w.top(), line_of(40));
+        w.draw(Some(Event::Text("X".into())));
+        assert_eq!(w.text().lines().nth(line_of(40)), Some("XWhat part 40 is about."));
+        assert!(w.shows(line_of(40)), "{:?}", w.shown_parts());
+    }
+
+    /// F7 goes on from what shows, once the page was scrolled by hand.
+    #[test]
+    fn f7_goes_on_from_where_the_page_was_scrolled_to() {
+        let Some(mut w) = window(&[("notes.md", parts(&[]), parts(&[10, 30, 50]))]) else { return };
+        assert!(w.shows(line_of(10)));
+        while !w.shows(line_of(40)) {
+            w.wheel(120.0);
+        }
+        w.step(1);
+        assert!(w.shows(line_of(50)), "{:?}", w.shown_parts());
+        while !w.shows(line_of(40)) {
+            w.wheel(-120.0);
+        }
+        w.step(-1);
+        assert!(w.shows(line_of(30)), "{:?}", w.shown_parts());
+        w.step(-1);
+        assert!(w.shows(line_of(10)), "{:?}", w.shown_parts());
+    }
+
+    /// The rows of a table stand in its first line's place: a change in one further down is where that row is.
+    #[test]
+    fn a_change_in_a_long_table_shows() {
+        let table = |changed: &[usize]| {
+            let row = |n: usize| format!("| Row {n} | {} |\n", if changed.contains(&n) { "said otherwise" } else { "as ever" });
+            format!("# Table\n\n| Name | Value |\n| --- | --- |\n{}\nThe end.\n", (1..=80).map(row).collect::<String>())
+        };
+        let Some(mut w) = window(&[("notes.md", table(&[]), table(&[60]))]) else { return };
+        assert!(w.shows(3 + 60) && !w.shows(3 + 1));
+        // What is typed goes into the row's first cell, not before the bar the row starts with.
+        w.draw(Some(Event::Text("X".into())));
+        assert_eq!(w.text().lines().nth(3 + 60), Some("| XRow 60 | said otherwise |"));
+        // Scrolled by hand, F7 goes from what shows of it, not from its start.
+        let Some(mut w) = window(&[("notes.md", table(&[]), table(&[10, 40, 70]))]) else { return };
+        assert!(w.shows(3 + 10));
+        while !w.shows(3 + 55) {
+            w.wheel(60.0);
+        }
+        w.step(1);
+        assert!(w.shows(3 + 70));
+        assert_eq!(w.app.viewer.focused_hunk(), Some(2));
+        while !w.shows(3 + 50) {
+            w.wheel(-60.0);
+        }
+        w.step(-1);
+        assert!(w.shows(3 + 40));
+        assert_eq!(w.app.viewer.focused_hunk(), Some(1));
+    }
+
+    /// Lines taken away at the end of the file: at its last one.
+    #[test]
+    fn lines_taken_away_at_the_end_show_there() {
+        let text = parts(&[]);
+        let kept: String = text.split_inclusive('\n').take(line_of(55) + 1).collect();
+        let Some(w) = window(&[("notes.md", text, kept)]) else { return };
+        assert!(w.shows(line_of(55)), "{:?}", w.shown_parts());
+    }
+
+    /// Beside the text both start at the change, and a file on its own starts at its top.
+    #[test]
+    fn beside_the_text_and_on_its_own() {
+        let Some(mut w) = notes_and_others() else { return };
+        w.pick("z.txt");
+        w.app.viewer.markdown_views.1 = MarkdownMode::Split;
+        w.pick("notes.md");
+        assert_eq!(w.app.viewer.markdown_mode, Some(MarkdownMode::Split));
+        w.draw_until_shown(20);
+        w.step(1);
+        w.draw_until_shown(50);
+
+        let Some(mut w) = window(&[("notes.md", parts(&[]), parts(&[])), ("z.txt", "one\n".into(), "two\n".into())]) else { return };
+        w.app.open_file(1, "notes.md".into(), None);
+        w.settle(|app| app.viewer.request.as_ref().is_some_and(|r| r.path == "notes.md"));
+        assert_eq!(w.shown_parts()[0], 1);
+        assert!(w.root.join("notes.md").is_file());
     }
 }

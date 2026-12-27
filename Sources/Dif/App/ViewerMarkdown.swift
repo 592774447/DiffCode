@@ -10,6 +10,25 @@ enum MarkdownMode: String, CaseIterable {
     case rendered
 }
 
+/// A place of the rendered view to go to.
+enum MarkdownPlace: Equatable {
+    /// This line in view, with the caret on it.
+    case line(Int)
+    /// This line in view as its file is opened. What is typed goes there, but the page shows as it reads: nobody has put the
+    /// caret anywhere yet.
+    case start(Int)
+    /// This line at the top of what shows, and how far into it the top is. The caret, too, as for `start`.
+    case top(line: Int, fraction: CGFloat)
+}
+
+/// Where a file was scrolled to when it was left (#120).
+struct ViewerPlace: Equatable {
+    /// The code view's.
+    var origin: CGPoint
+    /// The rendered view's, when that was all that showed.
+    var page: MarkdownPlace?
+}
+
 /// Markdown shown as it reads: the rendered view is a second view of the text the code view holds. What is typed
 /// in it goes through the same editing session, so undo, saving and the diff are the ones every file has.
 extension ViewerModel {
@@ -28,8 +47,8 @@ extension ViewerModel {
     /// Decides how the document now on screen is shown, and shows it.
     func refreshMarkdown() {
         var mode: MarkdownMode?
-        // In three panes (#178) it is text: there the lines are what is merged.
-        if let request, let doc = document, case .text = doc.content, doc.threeWay == nil, Self.isMarkdown(path: request.path) {
+        // In three panes (#178) it is text: there the lines are what is merged. Only some of a file's lines (#206) are no page.
+        if let request, let doc = document, case .text = doc.content, doc.threeWay == nil, doc.right.numbers == nil, Self.isMarkdown(path: request.path) {
             let stored = doc.isPlainFile ? settings.markdownFileView : settings.markdownDiffView
             mode = MarkdownMode(rawValue: stored) ?? (doc.isPlainFile ? .rendered : .source)
         }
@@ -49,6 +68,8 @@ extension ViewerModel {
         let hadKeyboard = hasKeyboard
         // Where the reader was stays in view.
         let top = markdownMode == .rendered ? markdownView?.textView.topLinePosition() : container?.canvas.topLinePosition()
+        // A page made for it goes there itself, once it is there.
+        pendingMarkdownPlace = mode == .rendered && markdownView == nil ? top.map { .top(line: $0.line, fraction: $0.fraction) } : nil
         markdownMode = mode
         syncMarkdown()
         DispatchQueue.main.async { [weak self] in
@@ -88,10 +109,25 @@ extension ViewerModel {
         }
         text.onOutline = { [weak self] in self?.onShowOutline?() }
         text.onExport = { [weak self] format in self?.onExportMarkdown?(format) }
+        text.onFiles = { [weak self] over, dropped in self?.onFiles?(over, dropped) }
         view.onScrolled = { [weak self] in self?.markdownDidScroll() }
+        view.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
         container?.onScrolled = { [weak self] in self?.canvasDidScroll() }
         applyMarkdownLook()
         syncMarkdown()
+        // Beside the code view it starts where that one is.
+        if markdownMode == .split {
+            pendingMarkdownPlace = nil
+            view.whenLaidOut { [weak self] in self?.canvasDidScroll() }
+        } else {
+            settleMarkdown()
+        }
+        // In a file's own window the page comes after the text beneath it was given the keyboard, and takes it over.
+        guard isStandalone else { return }
+        DispatchQueue.main.async { [weak self, weak view] in
+            guard let self, let view, self.markdownView === view, self.markdownMode == .rendered, self.hasKeyboard else { return }
+            self.focusCanvas()
+        }
     }
 
     func applyMarkdownLook() {
@@ -115,7 +151,10 @@ extension ViewerModel {
     func syncMarkdown(takingCaret: Bool = false) {
         guard let view = markdownView, let mode = markdownMode, mode != .source, let doc = document, let request else { return }
         let text = view.textView
-        let source = doc.right.lines.joined(separator: "\n")
+        // A page that is only read does not hold what would keep the window from answering (`MarkdownExcerpt`).
+        let excerpt = editor == nil ? MarkdownExcerpt(doc.right.lines) : nil
+        let source = excerpt?.text ?? doc.right.lines.joined(separator: "\n")
+        text.excerpt = excerpt
         if markdownDocument !== doc {
             markdownDocument = doc
             // A commit's version (and a file at a commit, #119) shows the pictures of the same commit, read with git (on the other computer too, for a
@@ -177,7 +216,8 @@ extension ViewerModel {
 
     /// A change typed in the rendered view becomes a change of the text being edited.
     private func applyMarkdownEdit(_ edit: MarkdownEdit) -> Bool {
-        guard let editor, let canvas = container?.canvas, canvas.editor === editor, editor.marked == nil else { return false }
+        guard let editor, let canvas = container?.canvas, canvas.editor === editor, editor.marked == nil,
+              markdownView?.textView.excerpt == nil else { return false }
         let lines = editor.buffer.lines
         func position(_ offset: Int) -> TextPosition {
             var left = offset
@@ -233,6 +273,10 @@ extension ViewerModel {
         path = path.removingPercentEncoding ?? path
         let folder = (request.path as NSString).deletingLastPathComponent
         let joined = path.hasPrefix("/") ? String(path.dropFirst()) : (folder as NSString).appendingPathComponent(path)
+        if let onOpenLinkedFile {
+            onOpenLinkedFile(request.root.appendingPathComponent(joined).standardizedFileURL)
+            return
+        }
         let standard = (joined as NSString).standardizingPath
         guard !standard.isEmpty, !standard.hasPrefix("..") else { return }
         onOpenRepositoryFile?(standard)
@@ -299,35 +343,81 @@ extension ViewerModel {
     /// Marks in the rendered view what Find found in the text it shows.
     func showMarkdownMatches(_ matches: [SearchMatch], current: Int, reveal: Bool) {
         guard let text = markdownView?.textView, let mode = markdownMode, mode != .source else { return }
-        func range(_ match: SearchMatch) -> NSRange? {
+        func range(_ match: SearchMatch, isCurrent: Bool = false) -> NSRange? {
             guard match.side == .right else { return nil }
-            let start = text.offset(of: TextPosition(row: match.line, column: match.range.lowerBound))
-            return NSRange(location: start, length: match.range.count)
+            var columns = match.range
+            if let excerpt = text.excerpt {
+                // In what the page leaves out, only the match Find is at is marked: on what stands for it.
+                let place = excerpt.place(of: columns, line: match.line)
+                guard place.held || isCurrent else { return nil }
+                columns = place.columns
+            }
+            let start = text.offset(of: TextPosition(row: match.line, column: columns.lowerBound))
+            return NSRange(location: start, length: columns.count)
         }
-        let currentRange = current >= 0 && current < matches.count ? range(matches[current]) : nil
-        text.showMatches(matches.compactMap(range), current: currentRange, reveal: reveal)
+        let currentRange = current >= 0 && current < matches.count ? range(matches[current], isCurrent: true) : nil
+        text.showMatches(matches.compactMap { range($0) }, current: currentRange, reveal: reveal)
     }
 
     // MARK: Scrolling together
 
     /// Brings a line of the text into view in the rendered view, with the caret on it when that view is all that shows.
-    func revealInMarkdown(line: Int) {
-        guard let text = markdownView?.textView, let mode = markdownMode, mode != .source, text.document.lines.indices.contains(line) else { return }
-        let start = text.document.lines[line].textStart
-        if mode == .rendered {
-            isSyncingMarkdown = true
-            text.setSelectedRange(NSRange(location: start, length: 0))
-            isSyncingMarkdown = false
+    func revealInMarkdown(line: Int) { showInMarkdown(.line(line)) }
+
+    /// Brings the rendered view to a place: at once, or as soon as it is there and has its size.
+    func showInMarkdown(_ place: MarkdownPlace) {
+        guard let mode = markdownMode, mode != .source else { return }
+        pendingMarkdownPlace = place
+        settleMarkdown()
+    }
+
+    private func settleMarkdown() {
+        guard let view = markdownView else { return }
+        view.whenLaidOut { [weak self, weak view] in
+            guard let self, let view, view === self.markdownView, let place = self.pendingMarkdownPlace else { return }
+            self.pendingMarkdownPlace = nil
+            self.go(to: place, in: view.textView)
         }
-        guard let rect = text.lineRect(line) else { return }
-        let origin = text.textContainerOrigin
-        let visible = text.visibleRect
-        let lineRect = rect.offsetBy(dx: origin.x, dy: origin.y)
-        if lineRect.minY < visible.minY + 20 || lineRect.maxY > visible.maxY - 40 {
-            isFollowingScroll = mode == .rendered
-            text.scroll(NSPoint(x: 0, y: max(0, lineRect.minY - visible.height * 0.3)))
+    }
+
+    private func go(to place: MarkdownPlace, in text: MarkdownTextView) {
+        guard let mode = markdownMode, mode != .source, !text.document.lines.isEmpty else { return }
+        // Lines taken away at the end of the text are marked at its last line.
+        func shown(_ line: Int) -> Int { min(max(0, line), text.document.lines.count - 1) }
+        switch place {
+        case .line(let line):
+            if mode == .rendered {
+                isSyncingMarkdown = true
+                text.setSelectedRange(NSRange(location: text.document.lines[shown(line)].textStart, length: 0))
+                isSyncingMarkdown = false
+            }
+            text.reveal(line: shown(line))
+        case .start(let line):
+            text.restCaret(atLine: shown(line))
+            text.reveal(line: shown(line))
+        case .top(let line, let fraction):
+            text.restCaret(atLine: shown(line))
+            isFollowingScroll = true
+            text.scroll(toLine: line, fraction: fraction)
             isFollowingScroll = false
         }
+    }
+
+    /// Where the rendered view is, or is going, when it is all that shows.
+    var markdownPlace: MarkdownPlace? {
+        guard markdownMode == .rendered else { return nil }
+        if let pendingMarkdownPlace { return pendingMarkdownPlace }
+        return (markdownView?.textView.topLinePosition()).map { .top(line: $0.line, fraction: $0.fraction) }
+    }
+
+    /// A tab comes back (#120), shown as it was or, by now, the other way: then at the same line.
+    func restoreMarkdown(_ page: MarkdownPlace?) {
+        guard markdownMode == .rendered else {
+            if markdownMode != nil, case .top(let line, let fraction)? = page { scrollCanvas(toLine: line, fraction: fraction) }
+            return
+        }
+        guard let top = container?.canvas.topLinePosition() else { return }
+        showInMarkdown(page ?? .top(line: top.line, fraction: top.fraction))
     }
 
     private func scrollCanvas(toLine line: Int, fraction: CGFloat) {

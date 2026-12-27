@@ -183,7 +183,8 @@ extension AppStore {
     /// Shortcuts mirror Android Studio's default macOS keymap wherever an equivalent action exists.
     var defaultCommands: [AppCommand] {
         let viewer = self.viewer
-        let all: [AppCommand] = [
+        // Part by part: as one expression the list was more than an older compiler (Xcode 26.3) takes on.
+        var all: [AppCommand] = [
             // File
             AppCommand(id: "project.add", title: L("Add Project…", "添加项目…"), symbol: "plus.rectangle.on.folder", group: .file,
                        key: "n", modifiers: .command) { [weak self] in self?.presentAddProject() },
@@ -233,6 +234,9 @@ extension AppStore {
                        separatorBefore: true) { [weak self] in
                 self?.revealInFinder()
             },
+            // From a file's own window to the main one.
+            AppCommand(id: Self.showInProjectCommand, title: Self.showInProjectTitle, symbol: "sidebar.left",
+                       group: .file) { [weak self] in self?.showInProject() },
             // F4 in a terminal is the terminal program's (Midnight Commander edits with it).
             AppCommand(id: "file.openInEditor", title: L("Open in Editor", "在编辑器中打开"), symbol: "square.and.pencil", group: .file,
                        key: KeyLabel.function(4), isEnabled: { [weak self] in self?.terminals.focusedID == nil }) { [weak self] in
@@ -283,11 +287,13 @@ extension AppStore {
             // With files open in tabs (#120), the tab on screen.
             AppCommand(id: "view.closeFile", title: L("Close File", "关闭文件"), symbol: "xmark", group: .view,
                        isEnabled: { viewer.request != nil }) { [weak self] in self?.closeViewerFile() },
-        ] + WindowLayout.Preset.allCases.map { preset in
+        ]
+        all += WindowLayout.Preset.allCases.map { preset in
             // Each floor plan (#43), by name: "Layout: Terminal Right".
             AppCommand(id: "view.layout.\(preset.rawValue)", title: L("Layout: ", "布局：") + preset.title,
                        symbol: "rectangle.3.group", group: .view) { [weak self] in self?.setLayout(preset) }
-        } + [
+        }
+        all += [
             AppCommand(id: "view.unified", title: L("Toggle Side-by-Side / Unified", "切换 并排 / 合并 视图"), symbol: "rectangle.split.2x1",
                        group: .view, key: "v", modifiers: [.command, .option], separatorBefore: true) { viewer.toggleUnified() },
             AppCommand(id: "view.whitespace", title: L("Ignore Whitespace", "忽略空白差异"), symbol: "space", group: .view,
@@ -456,7 +462,8 @@ extension AppStore {
             AppCommand(id: "git.flow.init", title: L("Git Flow: Initialize…", "Git Flow：初始化…"), symbol: "arrow.triangle.branch",
                        group: .git, separatorBefore: true, submenu: "Git Flow", menuTitle: L("Initialize Git Flow…", "初始化 Git Flow…"),
                        isEnabled: { [weak self] in self?.currentProject != nil }) { [weak self] in self?.initGitFlow() },
-        ] + GitFlow.Kind.allCases.flatMap { kind -> [AppCommand] in
+        ]
+        all += GitFlow.Kind.allCases.flatMap { kind -> [AppCommand] in
             [AppCommand(id: "git.flow.start." + kind.rawValue, title: "Git Flow" + L(": ", "：") + Self.flowStartTitle(kind),
                         symbol: "arrow.triangle.branch", group: .git, separatorBefore: true, submenu: "Git Flow",
                         menuTitle: Self.flowStartTitle(kind), isEnabled: { [weak self] in self?.currentProject != nil }) { [weak self] in
@@ -467,7 +474,8 @@ extension AppStore {
                         isEnabled: { [weak self] in self?.canFinishFlow(kind) ?? false }) { [weak self] in
                  self?.finishFlow(kind)
              }]
-        } + [
+        }
+        all += [
             AppCommand(id: "git.stash", title: L("Stash Changes…", "Stash 改动…"), symbol: "tray.and.arrow.down", group: .git,
                        separatorBefore: true) { [weak self] in self?.stashChanges() },
             AppCommand(id: "git.stashes", title: L("Stashes…", "Stash 列表…"), symbol: "tray.full", group: .git) { [weak self] in

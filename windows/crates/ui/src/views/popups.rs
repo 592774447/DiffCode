@@ -185,7 +185,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     let icon = t.s(16.0);
     ui.icon(Icon::Search, Rect::new(header.x + t.s(16.0), cy - icon / 2.0, icon, icon), t.text2);
     let mut right = header.right() - t.s(16.0);
-    if matches!(scope, QuickOpenMode::All | QuickOpenMode::Files | QuickOpenMode::Actions) && !app.is_comparison_window() {
+    if matches!(scope, QuickOpenMode::All | QuickOpenMode::Files | QuickOpenMode::Actions) && !app.has_no_projects() {
         let tabs = [(QuickOpenMode::All, l("All", "全部")), (QuickOpenMode::Files, l("Files", "文件")), (QuickOpenMode::Actions, l("Actions", "操作"))];
         let total: f32 = tabs.iter().map(|(s, title)| scope_tab_width(ui, title, *s == scope)).sum::<f32>() + t.s(2.0) * 2.0;
         let mut x = right - total;
@@ -338,7 +338,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         }
         _ => {
             x = hint(ui, x, fcy, "Enter", &l("Open", "打开"));
-            if app.is_comparison_window() {
+            if app.has_no_projects() {
                 // Only actions to find there (#135).
                 String::new()
             } else {
@@ -816,7 +816,7 @@ fn go_to_line(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     let t = ui.theme;
     let rect = Rect::new(room.x, room.y, room.w, t.s(48.0)).snapped(ui.painter.scale());
     panel(ui, rect);
-    let total = app.viewer.document().map(|d| d.right.len()).unwrap_or(0);
+    let total = app.viewer.document().map(|d| d.right.last_number()).unwrap_or(0);
     let cy = rect.center().y;
     let icon = t.s(15.0);
     ui.icon(Icon::ArrowRight, Rect::new(rect.x + t.s(16.0), cy - icon / 2.0, icon, icon), t.text2);

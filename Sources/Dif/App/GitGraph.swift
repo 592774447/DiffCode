@@ -1072,7 +1072,6 @@ extension AppStore {
         gitGraph.pickedByHand = true
         guard let project = currentProject, gitGraph.projectID == project.id, graphIsOpen, gitGraph.selectedCommitID != nil else { return }
         if groupInView != nil { selectedGroup = nil }
-        if viewer.isStandalone, viewer.saveEdits() { viewer.clear() }
         // It listed a file's commits, or a comparison's: back to the branch's.
         if project.history != nil || project.logRange != nil {
             project.history = nil
@@ -1100,7 +1099,8 @@ extension AppStore {
         let several = together.contains(hash)
         let picks = gitGraph.rows.lazy.map(\.commit).filter { $0.hash == hash || several && together.contains($0.hash) }
         let ids = Set(picks.map(\.hash))
-        guard ids.contains(hash), project.selectedCommit?.hash != hash || project.selectedCommitIDs != ids else { return false }
+        guard ids.contains(hash), project.selectedCommit?.hash != hash || project.selectedCommitIDs != ids
+                || project.commitAskedFor != hash else { return false }
         project.graphPicks = Array(picks)
         project.selectedCommitIDs = ids
         project.selectedCommitID = hash

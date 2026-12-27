@@ -9,8 +9,7 @@ import Observation
 @Observable
 final class ViewerModel: CodeCanvasDelegate {
     var request: DiffRequest?
-    /// The file on screen is one in no repository, shown on its own (a file dropped on the window): the lists leave it
-    /// alone, and no git command asks about it. Anything else opened, or clearing, ends it.
+    /// The file on screen is on its own, in a window that shows nothing else (`SingleFile`): no git command asks about it.
     private(set) var isStandalone = false
     var document: DiffDocument?
     /// Where the left side ends in the canvas, side by side (nil otherwise): the titles above the sides follow it.
@@ -119,8 +118,14 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var isApplyingMarkdownEdit = false
     /// The rendered view is being given the text as it is now: its caret moves with the text, not by the person.
     @ObservationIgnored var isSyncingMarkdown = false
+    /// Where the rendered view is to go once it is there and has its size.
+    @ObservationIgnored var pendingMarkdownPlace: MarkdownPlace?
     /// A link of the rendered view leads to a file of the repository (its path from the root).
     @ObservationIgnored var onOpenRepositoryFile: ((String) -> Void)?
+    /// The same from a file on its own, whose links may lead anywhere.
+    @ObservationIgnored var onOpenLinkedFile: ((URL) -> Void)?
+    /// Files are held over the rendered view, or were dropped there, that are the window's to take.
+    @ObservationIgnored var onFiles: ((_ over: Bool, _ dropped: [URL]?) -> Void)?
     /// Whether files of the repository at a folder can be run in a terminal, and ▶ clicked in one: its path and its first
     /// line (#121).
     @ObservationIgnored var canRunFiles: ((URL) -> Bool)?
@@ -143,10 +148,10 @@ final class ViewerModel: CodeCanvasDelegate {
     // Tabs (#120).
     /// The text on screen was typed in.
     @ObservationIgnored var onEdit: (() -> Void)?
-    /// Another file is about to replace `request`, scrolled to `origin`.
-    @ObservationIgnored var onLeave: ((DiffRequest, CGPoint) -> Void)?
+    /// Another file is about to replace `request`, which was scrolled to the place given.
+    @ObservationIgnored var onLeave: ((DiffRequest, ViewerPlace) -> Void)?
     /// Where the next document goes back to, rather than its first change: a tab coming back.
-    @ObservationIgnored private var pendingOrigin: CGPoint?
+    @ObservationIgnored private var pendingPlace: ViewerPlace?
 
     /// Two texts (#135) are always side by side: that is where they are typed.
     var canvasMode: CodeCanvasView.Mode { settings.unified && texts == nil ? .unified : .sideBySide }
@@ -188,7 +193,7 @@ final class ViewerModel: CodeCanvasDelegate {
         else { return nil }
         switch request.source {
         case .worktree, .file: return request.path
-        case .staged, .commit, .revision, .folders: return nil
+        case .staged, .commit, .revision, .folders, .turn: return nil
         }
     }
 
@@ -226,9 +231,9 @@ final class ViewerModel: CodeCanvasDelegate {
 
     // MARK: Loading
 
-    /// Shows `request`. A request that is already on screen is left alone unless a line is given. `origin`: where it
+    /// Shows `request`. A request that is already on screen is left alone unless a line is given. `place`: where it
     /// was scrolled to when it was left (a tab coming back).
-    func open(_ request: DiffRequest, line: Int? = nil, preserveScroll: Bool = false, origin: CGPoint? = nil) {
+    func open(_ request: DiffRequest, line: Int? = nil, preserveScroll: Bool = false, place: ViewerPlace? = nil) {
         if request == self.request {
             // It could not be read (#172): asked for again, it is read again.
             if isUnread { return load(request, line: line, preserveScroll: preserveScroll) }
@@ -255,13 +260,12 @@ final class ViewerModel: CodeCanvasDelegate {
                 return
             }
         }
-        pendingOrigin = line == nil && !preserveScroll ? origin : nil
-        load(request, line: line, preserveScroll: preserveScroll)
+        load(request, line: line, preserveScroll: preserveScroll, place: line == nil && !preserveScroll ? place : nil)
     }
 
-    /// Shows a file in no repository on its own; see `isStandalone`.
-    func openStandalone(_ file: URL) {
-        open(DiffRequest(root: file.deletingLastPathComponent(), path: file.lastPathComponent, oldPath: nil, kind: nil, source: .file))
+    /// Shows a file on its own; see `isStandalone`.
+    func openStandalone(_ request: DiffRequest) {
+        open(request)
         isStandalone = true
     }
 
@@ -393,13 +397,21 @@ final class ViewerModel: CodeCanvasDelegate {
         load(request, line: nil, preserveScroll: true)
     }
 
-    private func load(_ request: DiffRequest, line: Int?, preserveScroll: Bool) {
+    private func load(_ request: DiffRequest, line: Int?, preserveScroll: Bool, place: ViewerPlace? = nil) {
         let threePanes = showsThreePanes(request)
         // Leaving the text, or reading it again: what was typed goes to the file first.
         if keepsTyping, request != self.request { keepsTyping = false }
         if !keepsTyping { saveEdits() }
-        if let leaving = self.request, leaving != request, document != nil, !isLoading, let container {
-            onLeave?(leaving, container.scrollOrigin)
+        if self.request != request {
+            if let leaving = self.request {
+                // One left before it was read goes back to where it was going.
+                if isLoading, let pendingPlace {
+                    onLeave?(leaving, pendingPlace)
+                } else if !isLoading, document != nil, let container {
+                    onLeave?(leaving, ViewerPlace(origin: container.scrollOrigin, page: markdownPlace))
+                }
+            }
+            pendingPlace = place
         }
         let showsIt = !isLoading && self.request == request && document?.isUnread == false
         if self.request != request { unreadTries = 0 }
@@ -409,9 +421,10 @@ final class ViewerModel: CodeCanvasDelegate {
         loadTask?.cancel()
         isLoading = true
         let stamp = baseStamp
-        // Taken before the file is read: a tool may write it once more meanwhile, and that is news (#172).
-        let signature = Self.signature(for: request, base: stamp)
         loadTask = Task { @MainActor [weak self] in
+            // Taken before the file is read: a tool may write it once more meanwhile, and that is news (#172). Not on the main
+            // thread: a disk that has gone to sleep takes seconds to say (#207).
+            let signature = await Task.detached { Self.signature(for: request, base: stamp) }.value
             let doc = await DiffLoader.load(request, threePanes: threePanes)
             guard let self, !Task.isCancelled, self.request == request else { return }
             if doc.isUnread { self.askAgainLater() } else { self.unreadTries = 0 }
@@ -476,6 +489,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container?.canvas.showsRevertButtons = canRevertHunks
         beginEditing(doc, caret: caret)
         keepsTyping = false
+        if !preserveScroll { pendingMarkdownPlace = nil }
         refreshMarkdown()
         refreshConflicts()
         annotationHover = nil
@@ -495,14 +509,15 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Initial viewport: the requested line, else the first change (as IntelliJ does).
     private func position(_ doc: DiffDocument) {
         guard let container else { return }
-        let origin = pendingOrigin
-        pendingOrigin = nil
+        let place = pendingPlace
+        pendingPlace = nil
         container.whenLaidOut { [weak self, weak container] in
             guard let self, let container, self.document === doc else { return }
             self.detachedFromFocus = false
-            if let origin, self.pendingLine == nil {
+            if let place, self.pendingLine == nil {
                 // A tab coming back: where it was left.
-                container.restore(origin: origin)
+                container.restore(origin: place.origin)
+                self.restoreMarkdown(place.page)
             } else if let line = self.pendingLine {
                 self.pendingLine = nil
                 self.reveal(line: line)
@@ -525,15 +540,18 @@ final class ViewerModel: CodeCanvasDelegate {
                 if row > container.visibleRowCount / 3 {
                     container.scroll(toRow: row, fraction: 0.2, animated: false)
                 }
-            } else if container.canvas.editSelection == nil {
-                container.canvas.placeCaret(line: 0)
+                if self.markdownMode == .rendered { self.showInMarkdown(.start(doc.hunks[index].rightStart)) }
+            } else {
+                if container.canvas.editSelection == nil { container.canvas.placeCaret(line: 0) }
+                if self.markdownMode == .rendered { self.showInMarkdown(.top(line: 0, fraction: 0)) }
             }
             self.landOnLastHunk = false
         }
     }
 
-    static func signature(for request: DiffRequest, base: String?) -> String {
-        "\(HostFiles.stamp(of: request.root, path: request.path))|\(base ?? "")"
+    nonisolated static func signature(for request: DiffRequest, base: String?) -> String {
+        // A link's diff is where it leads; read as a file, it shows the file there, which changes without the link.
+        "\(HostFiles.stamp(of: request.root, path: request.path, followsLink: request.source == .file))|\(base ?? "")"
     }
 
     // MARK: Navigation
@@ -546,7 +564,7 @@ final class ViewerModel: CodeCanvasDelegate {
         let side = container.canvas.editSide
         let count = doc.buffer(side).lines.count
         guard count > 0 else { return }
-        let row = asShown ? line - 1 : doc.threeWay?.merge.row(ofFileLine: line - 1) ?? line - 1
+        let row = asShown ? doc.buffer(side).line(numbered: line) : doc.threeWay?.merge.row(ofFileLine: line - 1) ?? line - 1
         let index = max(0, min(row, count - 1))
         // A line folded away comes out of its fold, caret or not (a file that cannot be edited has none).
         container.canvas.unfold(line: index, side: side)
@@ -571,8 +589,10 @@ final class ViewerModel: CodeCanvasDelegate {
         } else if focusedHunk == nil, texts != nil, !detachedFromFocus {
             // Two texts just pasted are where the pasting left them: the differences are gone through from the start.
             target = delta > 0 ? 0 : count - 1
-        } else if delta > 0 {
+        } else if markdownMode == .rendered, let page = markdownView?.textView {
             // After manual scrolling, continue from what is on screen rather than the old focus.
+            target = page.nextLine(of: doc.hunks.map(\.rightStart), forward: delta > 0) ?? (delta > 0 ? count : -1)
+        } else if delta > 0 {
             let top = container.topRow
             target = (0..<count).first { canvas.hunkRow($0) > top } ?? count
         } else {
@@ -633,18 +653,25 @@ final class ViewerModel: CodeCanvasDelegate {
     private func stepFileWithConfirmation(_ delta: Int) {
         if texts != nil { return stepRoundTexts(delta) }
         let left = threeWay?.merge.openCount ?? 0
+        // What is next to the last change: a file, or another of Codex's turns (#206).
+        var isTurn = false
+        if case .turn = request?.source { isTurn = true }
         if hunkCount == 0 || (armed?.delta == delta && Date().timeIntervalSince(armed!.at) < 3) {
             armed = nil
             landOnLastHunk = delta < 0
             if onStepFile?(delta) != true {
                 landOnLastHunk = false
-                onToast?(delta > 0 ? L("No more changed files", "没有更多变更文件了") : L("Already at the first file", "已经是第一个文件"))
+                onToast?(isTurn ? delta > 0 ? L("No more turns", "没有更多记录了") : L("Already at the first turn", "已经是第一条记录")
+                         : delta > 0 ? L("No more changed files", "没有更多变更文件了") : L("Already at the first file", "已经是第一个文件"))
             }
         } else {
             armed = (delta, Date())
             onToast?(left > 0
                 ? delta > 0 ? L("Last conflict · press F7 again for the next file", "已是最后一处冲突 · 再按 F7 进入下一个文件")
                             : L("First conflict · press ⇧F7 again for the previous file", "已是第一处冲突 · 再按 ⇧F7 回到上一个文件")
+                : isTurn
+                ? delta > 0 ? L("Last change · press F7 again for the next turn", "已是最后一处变更 · 再按 F7 进入下一条记录")
+                            : L("First change · press ⇧F7 again for the previous turn", "已是第一处变更 · 再按 ⇧F7 回到上一条记录")
                 : delta > 0
                 ? L("Last change · press F7 again for the next file", "已是最后一处变更 · 再按 F7 进入下一个文件")
                 : L("First change · press ⇧F7 again for the previous file", "已是第一处变更 · 再按 ⇧F7 回到上一个文件"))
