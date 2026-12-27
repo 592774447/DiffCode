@@ -666,15 +666,15 @@ impl MarkdownView {
         if std::mem::take(&mut self.reveal_pending) && !self.layout.blocks.is_empty() {
             let place = self.layout.caret(self.head);
             self.scroll.reveal(TOP + place.top - 14.0, place.height + 28.0, view);
-            self.reveal_across();
+            self.reveal_across(self.head);
         }
         self.scroll.clamp(self.content_height(), view);
     }
 
-    /// The caret in a table wider than the page: its cell comes into view.
-    fn reveal_across(&mut self) {
-        let Some((block, _, table)) = self.layout.table_at(self.head).filter(|(_, _, table)| table.is_wide()) else { return };
-        let Some((row, column)) = table.cell_of(self.head - self.layout.starts[block]) else { return };
+    /// A place in a table wider than the page: its cell comes into view.
+    fn reveal_across(&mut self, offset: usize) {
+        let Some((block, _, table)) = self.layout.table_at(offset).filter(|(_, _, table)| table.is_wide()) else { return };
+        let Some((row, column)) = table.cell_of(offset - self.layout.starts[block]) else { return };
         let (cell, room) = (table.cell_rect(row, column), table.room);
         self.layout.scroll_table(block, |scroll| scroll.reveal(cell.x, cell.w.min(room), room));
     }
@@ -1865,11 +1865,13 @@ impl MarkdownView {
         if self.layout.blocks.is_empty() {
             return;
         }
-        let place = self.layout.caret(self.offset_of(TextPosition::new(found.line, found.range.start)));
+        let offset = self.offset_of(TextPosition::new(found.line, found.range.start));
+        let place = self.layout.caret(offset);
         let (top, view) = (TOP + place.top, self.bounds.h);
         if top < self.scroll.offset + 20.0 || top + place.height > self.scroll.offset + view - 40.0 {
             self.scroll.offset = (top - view * 0.3).max(0.0);
         }
+        self.reveal_across(offset);
     }
 
     // MARK: Drawing
@@ -3185,6 +3187,31 @@ mod tests {
         h.typing("7");
         assert_eq!(cell(&h), Some((2, 13)), "{}", h.file());
         assert_eq!(h.across().0, h.across().1);
+    }
+
+    /// Find goes from one match to the next, across too.
+    #[test]
+    fn a_match_in_a_table_wider_than_the_page_comes_into_view() {
+        let mut h = wide("Bef^ore\n\nTABLE\n\nAfter");
+        let text = h.file();
+        let place = |what: &str| {
+            let at = text.find(what).unwrap();
+            let line = text[..at].matches('\n').count();
+            let start = at - text[..at].rfind('\n').map_or(0, |end| end + 1);
+            crate::canvas::SearchMatch { side: Side::Right, line, range: start..start + what.len() }
+        };
+        h.canvas.matches = ["cell 02", "cell 13", "cell 12", "cell 00"].map(place).to_vec();
+        let mut across = Vec::new();
+        for index in 0..4 {
+            h.canvas.current_match = Some(index);
+            h.frame(None);
+            across.push(h.across().0);
+        }
+        assert_eq!(across, [0.0, h.across().1, h.across().1, 0.0], "only as far as it takes");
+        // Scrolled by hand after that, it stays where it was put.
+        h.wheel(h.table_rect().center(), 80.0, 0.0);
+        h.frame(None);
+        assert_eq!(h.across().0, 80.0);
     }
 
     /// Down into one in a list from a place left of it: into the first column that shows, not into one out of sight.
